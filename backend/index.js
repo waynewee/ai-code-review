@@ -114,11 +114,6 @@ wss.on("connection", (ws) => {
     const idx = todos.indexOf(todo);
     if (idx !== -1) todos.splice(idx, 1);
     todoList.children(...todos.map((t) => t.container));
-    todo.editInput?.destroy();
-    todo.saveBtn?.destroy();
-    todo.label.destroy();
-    todo.editBtn.destroy();
-    todo.deleteBtn.destroy();
     todo.container.destroy();
   }
 
