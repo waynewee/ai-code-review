@@ -1,7 +1,10 @@
 const { WebSocketServer } = require("ws");
 const { SDK } = require("./sdk");
 
-const wss = new WebSocketServer({ port: 3001 });
+// TODO - may add maxPayload for WebSocketServer
+// TODO - add PORT configuration in .env file
+const PORT = process.env.PORT ?? 3001;
+const wss = new WebSocketServer({ port: PORT });
 
 wss.on("connection", (ws) => {
   console.log("Client connected");
@@ -17,7 +20,7 @@ wss.on("connection", (ws) => {
     .input()
     .placeholder("What needs to be done?")
     .style({ flex: "1", padding: "8px", fontSize: "14px", border: "1px solid #ccc", borderRadius: "4px" })
-    .on("change", (value) => { currentInputValue = value; });
+    .on("change", (value) => { currentInputValue = value; input.update().value(value).flush(); });
 
   const addButton = sdk
     .button()
@@ -36,12 +39,19 @@ wss.on("connection", (ws) => {
 
   // --- Handlers ---
   function handleAdd() {
+    if (typeof currentInputValue !== "string")  {
+      console.warn(JSON.stringify({ evt: "sdk.invalid_input_type", got: typeof currentInputValue, ts: Date.now() }));
+      return;
+    }
     const text = currentInputValue.trim();
+    // TODO - limit input lengh?
+    if (text.length > 500) {
+      console.warn(JSON.stringify({ evt: "sdk.input_too_long", length: raw.length, ts: Date.now() }));
+    }
     if (!text) return;
 
     currentInputValue = "";
     input.update().value("").flush();
-
     const todo = { text };
     const label = sdk.text().text(text).style({ flex: "1" });
     const editBtn = sdk
@@ -114,15 +124,10 @@ wss.on("connection", (ws) => {
     const idx = todos.indexOf(todo);
     if (idx !== -1) todos.splice(idx, 1);
     todoList.children(...todos.map((t) => t.container));
-    todo.editInput?.destroy();
-    todo.saveBtn?.destroy();
-    todo.label.destroy();
-    todo.editBtn.destroy();
-    todo.deleteBtn.destroy();
     todo.container.destroy();
   }
 
   ws.on("close", () => console.log("Client disconnected"));
 });
 
-console.log("WebSocket server running on ws://localhost:3001");
+console.log(`WebSocket server running on ws://localhost:${PORT}`);

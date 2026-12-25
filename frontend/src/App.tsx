@@ -1,34 +1,48 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
-
-type NodeData = {
-  id: string;
-  kind: "Button" | "Text" | "Container" | "Input";
-  props: Record<string, unknown>;
-  events: string[];
-  children: string[];
-};
+import React, { ReactElement, useCallback, useEffect, useRef, useState } from "react";
+import { NodeData, RENDERERS, SendEvent } from "./renderers";
 
 type TreeState = Map<string, NodeData>;
 
 function useServerUI() {
   const [nodes, setNodes] = useState<TreeState>(new Map());
+  const [connected, setConnected] = useState(false);
   const wsRef = useRef<WebSocket | null>(null);
+  const WS_URL = "ws://localhost:3001"; // TODO - should get value from .env file
 
-  const sendEvent = useCallback(
-    (id: string, event: string, payload?: unknown) => {
-      wsRef.current?.send(
-        JSON.stringify({ type: "event", id, event, payload: payload ?? null })
-      );
+  const sendEvent = useCallback<SendEvent>(
+    (id, event, payload) => {
+      const ws = wsRef.current;
+      if (!ws || ws.readyState !== WebSocket.OPEN) {
+        console.warn(JSON.stringify({ evt: "sdk-client.send_not_open", id, event, state: ws?.readyState, ts: Date.now() }));
+        return;
+      }
+      try {
+        ws.send(
+          JSON.stringify({ type: "event", id, event, payload: payload ?? null })
+        );
+      } catch (err) {
+        console.error(JSON.stringify({ evt: "sdk-client.send_failed", id, event, err: String(err), ts: Date.now() }));
+      }
     },
     []
   );
 
   useEffect(() => {
-    const ws = new WebSocket("ws://localhost:3001");
+    const ws = new WebSocket(WS_URL);
     wsRef.current = ws;
 
     ws.onmessage = (e) => {
-      const msg = JSON.parse(e.data);
+      let msg;
+      try { 
+        msg = JSON.parse(e.data);
+      } catch (err) {
+        console.error(JSON.stringify({ evt: "sdk-client.bad_server_message", err: String(err), ts: Date.now() }));
+        return;
+      }
+      if (msg.type === "error") {
+        console.error(JSON.stringify({ evt: "sdk-client.server_error", ...msg, ts: Date.now() }));
+        return;
+      }
       setNodes((prev) => {
         const next = new Map(prev);
         const apply = (m: typeof msg) => {
@@ -53,39 +67,20 @@ function useServerUI() {
       });
     };
 
-    return () => ws.close();
+    ws.onopen = ()  => setConnected(true);
+    ws.onclose = () => setConnected(false);
+
+    return () => {
+      ws.onmessage = null;
+      ws.onopen = null;
+      ws.onclose = null;
+      ws.close();
+      setNodes(new Map());
+      setConnected(false); 
+    }
   }, []);
 
-  return { nodes, sendEvent };
-}
-
-// Input needs local state so typing is instant, but syncs when server pushes a value update.
-function InputNode({
-  node,
-  sendEvent,
-}: {
-  node: NodeData;
-  sendEvent: (id: string, event: string, payload?: unknown) => void;
-}) {
-  const [localValue, setLocalValue] = useState((node.props.value as string) ?? "");
-
-  useEffect(() => {
-    setLocalValue((node.props.value as string) ?? "");
-  }, [node.props.value]);
-
-  return (
-    <input
-      style={node.props.style as React.CSSProperties}
-      placeholder={node.props.placeholder as string}
-      value={localValue}
-      onChange={(e) => {
-        setLocalValue(e.target.value);
-        if (node.events.includes("change")) {
-          sendEvent(node.id, "change", e.target.value);
-        }
-      }}
-    />
-  );
+  return { nodes, sendEvent, connected };
 }
 
 function ServerNode({
@@ -101,47 +96,24 @@ function ServerNode({
   if (!node) return null;
 
   const { kind, props, events, children } = node;
-
   const childElements = children.map((childId) => (
     <ServerNode key={childId} id={childId} nodes={nodes} sendEvent={sendEvent} />
   ));
-
-  if (kind === "Input") {
-    return <InputNode node={node} sendEvent={sendEvent} />;
-  }
-
-  if (kind === "Button") {
+  const renderer = RENDERERS[kind];
+  if (!renderer) {
+    console.warn(JSON.stringify({ evt: "sdk-client.unknown_kind", kind, id: node.id, ts: Date.now() }));
     return (
-      <button
-        style={props.style as React.CSSProperties}
-        onClick={
-          events.includes("click") ? () => sendEvent(id, "click") : undefined
-        }
-      >
-        {props.text as string}
+      <div data-unknown-kind={kind} style={{ border: "1px dashed red", padding: 4, color: "red", fontSize: 12 }}>
+        ⚠ Unknown component: {kind}
         {childElements}
-      </button>
+      </div>
     );
   }
-
-  if (kind === "Text") {
-    return (
-      <span style={props.style as React.CSSProperties}>
-        {props.text as string}
-        {childElements}
-      </span>
-    );
-  }
-
-  if (kind === "Container") {
-    return <div style={props.style as React.CSSProperties}>{childElements}</div>;
-  }
-
-  return null;
+  return renderer({ node, sendEvent, children: childElements });
 }
 
 export default function App() {
-  const { nodes, sendEvent } = useServerUI();
+  const { nodes, sendEvent, connected } = useServerUI();
 
   // Roots are nodes not referenced as a child of any other node.
   const childIds = new Set<string>();
@@ -151,9 +123,9 @@ export default function App() {
   const roots = [...nodes.keys()].filter((id) => !childIds.has(id));
 
   if (nodes.size === 0) return <p>Waiting for server...</p>;
-
   return (
     <>
+      {!connected && <div style={{ color: "orange", padding: 4 }}>⚠ Disconnected</div>}
       {roots.map((id) => (
         <ServerNode key={id} id={id} nodes={nodes} sendEvent={sendEvent} />
       ))}
