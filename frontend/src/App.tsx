@@ -110,10 +110,20 @@ function InputNode({
   sendEvent: (id: string, event: string, payload?: unknown) => void;
 }) {
   const [localValue, setLocalValue] = useState((node.props.value as string) ?? "");
+  const changeTimer = useRef<number | undefined>();
 
   useEffect(() => {
     setLocalValue((node.props.value as string) ?? "");
   }, [node.props.value]);
+
+  useEffect(() => () => window.clearTimeout(changeTimer.current), []);
+
+  const flushChange = (value: string) => {
+    if (changeTimer.current === undefined) return;
+    window.clearTimeout(changeTimer.current);
+    changeTimer.current = undefined;
+    sendEvent(node.id, "change", value);
+  };
 
   return (
     <input
@@ -123,9 +133,12 @@ function InputNode({
       onChange={(e) => {
         setLocalValue(e.target.value);
         if (node.events.includes("change")) {
-          sendEvent(node.id, "change", e.target.value);
+          const value = e.target.value;
+          window.clearTimeout(changeTimer.current);
+          changeTimer.current = window.setTimeout(() => flushChange(value), 300);
         }
       }}
+      onBlur={(e) => flushChange(e.target.value)}
     />
   );
 }
