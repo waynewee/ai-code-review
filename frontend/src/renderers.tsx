@@ -27,12 +27,11 @@ function InputNode({
   sendEvent: (id: string, event: string, payload?: unknown) => void;
 }) {
   const rawValue = node.props.value;
-  const servervalue = typeof rawValue === 'string' ? rawValue : '';
-  const [localValue, setLocalValue] = useState(servervalue);
-
+  const serverValue = typeof rawValue === 'string' ? rawValue : '';
+  const [localValue, setLocalValue] = useState(serverValue);
   useEffect(() => {
-    setLocalValue(servervalue);
-  }, [servervalue]);
+    setLocalValue(serverValue);
+  }, [serverValue]);
 
   return (
     <input

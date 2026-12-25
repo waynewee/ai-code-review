@@ -106,7 +106,21 @@ class Component {
   _dispatch(event, payload) {
     if (this._destroyed) return;
     const handler = this._eventHandlers[event];
-    if (handler) handler(payload);
+    if (!handler) {
+        console.warn(JSON.stringify({ evt: "sdk.unhandled_event", id: this.id, event, ts: Date.now() }));
+        return;
+    }
+    try {
+        handler(payload);
+    } catch (err) {
+        console.error(JSON.stringify({
+            evt: "sdk.event_handler_error",
+            id: this.id, event,
+            err: err?.message ?? String(err),
+            ts: Date.now(),
+        }));
+        this.sdk._send({ type: "error", id: this.id, event, message: "event handler failed" });
+    }
   }
 
   destroy() {

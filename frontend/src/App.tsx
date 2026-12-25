@@ -5,23 +5,44 @@ type TreeState = Map<string, NodeData>;
 
 function useServerUI() {
   const [nodes, setNodes] = useState<TreeState>(new Map());
+  const [connected, setConnected] = useState(false);
   const wsRef = useRef<WebSocket | null>(null);
+  const WS_URL = "ws://localhost:3001"; // TODO - should get value from .env file
 
-  const sendEvent = useCallback(
-    (id: string, event: string, payload?: unknown) => {
-      wsRef.current?.send(
-        JSON.stringify({ type: "event", id, event, payload: payload ?? null })
-      );
+  const sendEvent = useCallback<SendEvent>(
+    (id, event, payload) => {
+      const ws = wsRef.current;
+      if (!ws || ws.readyState !== WebSocket.OPEN) {
+        console.warn(JSON.stringify({ evt: "sdk-client.send_not_open", id, event, state: ws?.readyState, ts: Date.now() }));
+        return;
+      }
+      try {
+        ws.send(
+          JSON.stringify({ type: "event", id, event, payload: payload ?? null })
+        );
+      } catch (err) {
+        console.error(JSON.stringify({ evt: "sdk-client.send_failed", id, event, err: String(err), ts: Date.now() }));
+      }
     },
     []
   );
 
   useEffect(() => {
-    const ws = new WebSocket("ws://localhost:3001");
+    const ws = new WebSocket(WS_URL);
     wsRef.current = ws;
 
     ws.onmessage = (e) => {
-      const msg = JSON.parse(e.data);
+      let msg;
+      try { 
+        msg = JSON.parse(e.data);
+      } catch (err) {
+        console.error(JSON.stringify({ evt: "sdk-client.bad_server_message", err: String(err), ts: Date.now() }));
+        return;
+      }
+      if (msg.type === "error") {
+        console.error(JSON.stringify({ evt: "sdk-client.server_error", ...msg, ts: Date.now() }));
+        return;
+      }
       setNodes((prev) => {
         const next = new Map(prev);
         const apply = (m: typeof msg) => {
@@ -46,10 +67,20 @@ function useServerUI() {
       });
     };
 
-    return () => ws.close();
+    ws.onopen = ()  => setConnected(true);
+    ws.onclose = () => setConnected(false);
+
+    return () => {
+      ws.onmessage = null;
+      ws.onopen = null;
+      ws.onclose = null;
+      ws.close();
+      setNodes(new Map());
+      setConnected(false); 
+    }
   }, []);
 
-  return { nodes, sendEvent };
+  return { nodes, sendEvent, connected };
 }
 
 function ServerNode({
@@ -82,7 +113,7 @@ function ServerNode({
 }
 
 export default function App() {
-  const { nodes, sendEvent } = useServerUI();
+  const { nodes, sendEvent, connected } = useServerUI();
 
   // Roots are nodes not referenced as a child of any other node.
   const childIds = new Set<string>();
@@ -94,6 +125,7 @@ export default function App() {
   if (nodes.size === 0) return <p>Waiting for server...</p>;
   return (
     <>
+      {!connected && <div style={{ color: "orange", padding: 4 }}>⚠ Disconnected</div>}
       {roots.map((id) => (
         <ServerNode key={id} id={id} nodes={nodes} sendEvent={sendEvent} />
       ))}

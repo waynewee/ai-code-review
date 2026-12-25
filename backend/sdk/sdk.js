@@ -17,15 +17,27 @@ class SDK {
     }
 
     ws.on("message", (rawData) => {
-      try {
-        const msg = JSON.parse(rawData);
-        if (msg.type === "event") {
-          const component = this._registry.get(msg.id);
-          if (component) component._dispatch(msg.event, msg.payload ?? null);
+        // consider the maximum limit MAX_MSG_BYTES 
+        const MAX_MSG_BYTES = 64 * 1024;
+        if (rawData.length > MAX_MSG_BYTES) {
+            console.warn(JSON.stringify({ evt: "sdk.msg_too_large", bytes: rawData.length, ts: Date.now() }));
+            return;
         }
-      } catch (err) {
-        console.error("Failed to parse client message:", err);
-      }
+        let msg;
+        try {
+            msg = JSON.parse(rawData.toString("utf8"));
+        } catch (err) {
+            console.warn(JSON.stringify({ evt: "sdk.bad_json", err: String(err), ts: Date.now() }));
+            return;
+        }
+        if (msg.type === "event") {
+            const component = this._registry.get(msg.id);
+            if (!component) {
+                console.warn(JSON.stringify({ evt: "sdk.event_unknown_component", id: msg.id, event: msg.event, ts: Date.now() }));
+                return;
+            }
+            component._dispatch(msg.event, msg.payload ?? null);
+        }
     });
   }
 
