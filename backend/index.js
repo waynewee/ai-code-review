@@ -1,7 +1,15 @@
 const { WebSocketServer } = require("ws");
 const { SDK } = require("./sdk");
 
-const wss = new WebSocketServer({ port: 3001 });
+const allowedOrigins = new Set(
+  (process.env.ALLOWED_ORIGINS || "http://localhost:5173,http://127.0.0.1:5173")
+    .split(",")
+    .map((origin) => origin.trim())
+);
+const wss = new WebSocketServer({
+  port: 3001,
+  verifyClient: ({ origin }) => allowedOrigins.has(origin),
+});
 
 wss.on("connection", (ws) => {
   ws.isAlive = true;
