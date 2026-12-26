@@ -128,14 +128,24 @@ class SDK {
     ws.on("message", (rawData) => {
       try {
         const msg = JSON.parse(rawData);
-        if (msg.type === "event") {
-          const component = this._registry.get(msg.id);
-          if (component) component._dispatch(msg.event, msg.payload ?? null);
-        }
+        const component = this._getValidEventComponent(msg);
+        if (component) component._dispatch(msg.event, msg.payload ?? null);
       } catch (err) {
         console.error("Failed to parse client message:", err);
       }
     });
+  }
+
+  _getValidEventComponent(msg) {
+    if (!msg || typeof msg !== "object" || Array.isArray(msg) ||
+        msg.type !== "event") return null;
+
+    const component = this._registry.get(msg.id);
+    if (!component || !Object.prototype.hasOwnProperty.call(component._eventHandlers, msg.event)) return null;
+
+    const validChange = component instanceof Input && msg.event === "change" && typeof msg.payload === "string";
+    const validClick = component instanceof Button && msg.event === "click" && msg.payload == null;
+    return validChange || validClick ? component : null;
   }
 
   _register(component) {

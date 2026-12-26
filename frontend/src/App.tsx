@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 
+const ENABLE_WEBSOCKET_RETRY = true;
+
 type NodeData = {
   id: string;
   kind: "Button" | "Text" | "Container" | "Input";
@@ -10,8 +12,12 @@ type NodeData = {
 
 type TreeState = Map<string, NodeData>;
 
+type ConnectionStatus = "connecting" | "connected" | "reconnecting";
+
 function useServerUI() {
   const [nodes, setNodes] = useState<TreeState>(new Map());
+  const [connectionStatus, setConnectionStatus] =
+    useState<ConnectionStatus>("connecting");
   const wsRef = useRef<WebSocket | null>(null);
 
   const sendEvent = useCallback(
@@ -24,10 +30,7 @@ function useServerUI() {
   );
 
   useEffect(() => {
-    const ws = new WebSocket("ws://localhost:3001");
-    wsRef.current = ws;
-
-    ws.onmessage = (e) => {
+    const handleMessage = (e: MessageEvent) => {
       const msg = JSON.parse(e.data);
       setNodes((prev) => {
         const next = new Map(prev);
@@ -53,10 +56,49 @@ function useServerUI() {
       });
     };
 
-    return () => ws.close();
+    let disposed = false;
+    let retryTimer: number | undefined;
+    let retryDelay = 1000;
+
+    const connect = () => {
+      if (disposed) return;
+
+      const ws = new WebSocket("ws://localhost:3001");
+      wsRef.current = ws;
+
+      if (ENABLE_WEBSOCKET_RETRY) {
+        ws.onopen = () => {
+          retryDelay = 1000;
+          setConnectionStatus("connected");
+          setNodes(new Map());
+        };
+      }
+
+      ws.onmessage = handleMessage;
+
+      if (ENABLE_WEBSOCKET_RETRY) {
+        ws.onclose = () => {
+          if (disposed) return;
+          wsRef.current = null;
+          setConnectionStatus("reconnecting");
+
+          retryTimer = window.setTimeout(connect, retryDelay);
+          retryDelay = Math.min(retryDelay * 2, 30000);
+        };
+      }
+    };
+
+    connect();
+
+    return () => {
+      disposed = true;
+      if (retryTimer !== undefined) window.clearTimeout(retryTimer);
+      wsRef.current?.close();
+      wsRef.current = null;
+    };
   }, []);
 
-  return { nodes, sendEvent };
+  return { nodes, sendEvent, connectionStatus };
 }
 
 // Input needs local state so typing is instant, but syncs when server pushes a value update.
@@ -68,10 +110,20 @@ function InputNode({
   sendEvent: (id: string, event: string, payload?: unknown) => void;
 }) {
   const [localValue, setLocalValue] = useState((node.props.value as string) ?? "");
+  const changeTimer = useRef<number | undefined>();
 
   useEffect(() => {
     setLocalValue((node.props.value as string) ?? "");
   }, [node.props.value]);
+
+  useEffect(() => () => window.clearTimeout(changeTimer.current), []);
+
+  const flushChange = (value: string) => {
+    if (changeTimer.current === undefined) return;
+    window.clearTimeout(changeTimer.current);
+    changeTimer.current = undefined;
+    sendEvent(node.id, "change", value);
+  };
 
   return (
     <input
@@ -81,9 +133,12 @@ function InputNode({
       onChange={(e) => {
         setLocalValue(e.target.value);
         if (node.events.includes("change")) {
-          sendEvent(node.id, "change", e.target.value);
+          const value = e.target.value;
+          window.clearTimeout(changeTimer.current);
+          changeTimer.current = window.setTimeout(() => flushChange(value), 300);
         }
       }}
+      onBlur={(e) => flushChange(e.target.value)}
     />
   );
 }
@@ -141,7 +196,16 @@ function ServerNode({
 }
 
 export default function App() {
-  const { nodes, sendEvent } = useServerUI();
+  const { nodes, sendEvent, connectionStatus } = useServerUI();
+
+  if (ENABLE_WEBSOCKET_RETRY && connectionStatus !== "connected") {
+    const message =
+      connectionStatus === "reconnecting"
+        ? "Connection lost. Reconnecting..."
+        : "Connecting to server...";
+
+    return <p role="status">{message}</p>;
+  }
 
   // Roots are nodes not referenced as a child of any other node.
   const childIds = new Set<string>();
