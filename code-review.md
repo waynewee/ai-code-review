@@ -26,6 +26,8 @@ React compared the last two server values. After the first Add, both resets were
 
 Each input updates locally while typing and sends an increasing revision alongside its change payload. Application handlers still receive a string. The SDK captures the latest known revision when it writes a value, before the batch is sent.
 
+The renderer keeps the revision on the SDK node so moving an input between parents preserves its counter across React remounts. Destroying the node releases that counter. Unsaved draft text remains local to the mounted input and may be lost on a move.
+
 The renderer tracks explicit value patches separately from other props. It accepts a matching acknowledgement, ignores stale ones, and still accepts legacy writes without metadata. This lets consecutive empty strings clear the input while style and placeholder changes leave drafts alone. Legacy writes cannot protect against delayed responses.
 
 This assumes synchronous handlers on one connection. An asynchronous handler would need to retain the revision of the edit that triggered its work.
@@ -34,7 +36,7 @@ This assumes synchronous handlers on one connection. An asynchronous handler wou
 
 Run `node --test backend/sdk.test.js` from the repository root. Eight tests cover ordering, socket readiness, lifecycle edge cases and input acknowledgements. The frontend production build and TypeScript checks passed.
 
-In Chrome, I checked empty and whitespace submissions, five consecutive additions, repeated edits, saving an empty edit, deletion during editing, and adding again after clearing the list. I inspected frames for ordering and duplicate destroys. Holding the Apple response until after typing Banana preserved Banana, and submitting it cleared the input. I also checked unrelated prop patches and a legacy value write.
+In Chrome, I checked empty and whitespace submissions, five consecutive additions, repeated edits, saving an empty edit, deletion during editing, and adding again after clearing the list. I inspected frames for ordering and duplicate destroys. Holding the Apple response until after typing Banana preserved Banana, and submitting it cleared the input. I also checked unrelated prop patches, a legacy value write, and moving an input between parents with and without a prior acknowledgement.
 
 ## Further Improvements
 

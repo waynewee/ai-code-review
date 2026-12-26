@@ -4,6 +4,8 @@ type NodeData = {
   id: string;
   kind: "Button" | "Text" | "Container" | "Input";
   props: Record<string, unknown>;
+  // The SDK node survives React remounts when an input changes parents.
+  editRevision?: React.MutableRefObject<number>;
   // Keep the last explicit value write separate from unrelated prop patches.
   valueUpdate?: { value: string; ackRevision?: number };
   events: string[];
@@ -37,7 +39,10 @@ function useServerUI() {
         const next = new Map(prev);
         const apply = (m: typeof msg) => {
           if (m.type === "create") {
-            next.set(m.id, { id: m.id, kind: m.kind, props: m.props, events: m.events, children: m.children });
+            const { id, kind, props, events, children } = m;
+            const node: NodeData = { id, kind, props, events, children };
+            if (kind === "Input") node.editRevision = { current: 0 };
+            next.set(id, node);
           } else if (m.type === "update") {
             const existing = next.get(m.id);
             if (existing) {
@@ -79,16 +84,15 @@ function InputNode({
 }) {
   const [localValue, setLocalValue] = useState((node.props.value as string) ?? "");
 
-  const revision = useRef(0);
-  const { valueUpdate } = node;
+  const { valueUpdate, editRevision } = node;
 
   useEffect(() => {
     if (!valueUpdate) return;
     const { value, ackRevision } = valueUpdate;
-    if (ackRevision === undefined || ackRevision === revision.current) {
+    if (ackRevision === undefined || ackRevision === editRevision?.current) {
       setLocalValue(value ?? "");
     }
-  }, [valueUpdate]);
+  }, [valueUpdate, editRevision]);
 
   return (
     <input
@@ -97,9 +101,9 @@ function InputNode({
       value={localValue}
       onChange={(e) => {
         setLocalValue(e.target.value);
-        if (node.events.includes("change")) {
-          revision.current += 1;
-          sendEvent(node.id, "change", e.target.value, revision.current);
+        if (editRevision && node.events.includes("change")) {
+          editRevision.current += 1;
+          sendEvent(node.id, "change", e.target.value, editRevision.current);
         }
       }}
     />
