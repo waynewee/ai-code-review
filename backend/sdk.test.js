@@ -107,3 +107,55 @@ test("create and children messages exclude removed child IDs", async () => {
   assert.deepEqual(destroy, { type: "destroy", id: old.id });
   assert.equal(frames[1].messages.length, 3);
 });
+
+function change(ws, input, payload, revision) {
+  ws.emit("message", JSON.stringify({
+    type: "event", id: input.id, event: "change", payload, revision,
+  }));
+}
+
+test("value writes capture the triggering revision before flush", async () => {
+  const { sdk, ws, frames } = setup();
+  const received = [];
+  const input = sdk.input().on("change", (value) => {
+    received.push(value);
+    if (value === "Apple") input.update().value("");
+  });
+  await Promise.resolve();
+
+  change(ws, input, "Apple", 1);
+  change(ws, input, "Banana", 2);
+  input.flush();
+  await Promise.resolve();
+
+  assert.deepEqual(received, ["Apple", "Banana"]);
+  assert.deepEqual(frames[1].props, { value: "", ackRevision: 1 });
+  input.update().value("").flush();
+  await Promise.resolve();
+  assert.deepEqual(frames[2].props, { value: "", ackRevision: 2 });
+});
+
+test("revisions are per input and only explicit value updates acknowledge edits", async () => {
+  const { sdk, ws, frames } = setup();
+  const first = sdk.input();
+  const second = sdk.input().value("initial");
+  await Promise.resolve();
+
+  change(ws, first, "draft", 3);
+  for (const revision of [2, 4.5, "5", Number.MAX_SAFE_INTEGER + 1]) {
+    change(ws, first, "invalid revision", revision);
+  }
+  first.update().value("").flush();
+  second.update().value("").flush();
+  change(ws, second, "edit", 1);
+  second.update().value("saved").flush();
+  first.update().placeholder("New").flush();
+  await Promise.resolve();
+
+  assert.deepEqual(frames[1].messages.map((m) => m.props), [
+    { value: "", ackRevision: 3 },
+    { value: "", ackRevision: 0 },
+    { value: "saved", ackRevision: 1 },
+    { placeholder: "New" },
+  ]);
+});

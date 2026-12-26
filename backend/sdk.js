@@ -101,11 +101,22 @@ class Text extends Component {
 class Container extends Component {}
 
 class Input extends Component {
+  _revision = 0;
+
+  _dispatch(event, payload, revision) {
+    if (event === "change" && Number.isSafeInteger(revision) && revision > this._revision) {
+      this._revision = revision;
+    }
+    super._dispatch(event, payload);
+  }
+
   placeholder(val) {
     return this._setProp("placeholder", val);
   }
 
   value(val) {
+    // Capture the edit known at write time, even if flush() happens later.
+    if (this._created) this._setProp("ackRevision", this._revision);
     return this._setProp("value", val);
   }
 }
@@ -123,7 +134,7 @@ class SDK {
         const msg = JSON.parse(rawData);
         if (msg.type === "event") {
           const component = this._registry.get(msg.id);
-          if (component) component._dispatch(msg.event, msg.payload ?? null);
+          if (component) component._dispatch(msg.event, msg.payload ?? null, msg.revision);
         }
       } catch (err) {
         console.error("Failed to parse client message:", err);

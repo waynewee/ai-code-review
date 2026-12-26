@@ -4,9 +4,13 @@ type NodeData = {
   id: string;
   kind: "Button" | "Text" | "Container" | "Input";
   props: Record<string, unknown>;
+  // Keep the last explicit value write separate from unrelated prop patches.
+  valueUpdate?: { value: string; ackRevision?: number };
   events: string[];
   children: string[];
 };
+
+type SendEvent = (id: string, event: string, payload?: unknown, revision?: number) => void;
 
 type TreeState = Map<string, NodeData>;
 
@@ -14,10 +18,10 @@ function useServerUI() {
   const [nodes, setNodes] = useState<TreeState>(new Map());
   const wsRef = useRef<WebSocket | null>(null);
 
-  const sendEvent = useCallback(
-    (id: string, event: string, payload?: unknown) => {
+  const sendEvent = useCallback<SendEvent>(
+    (id, event, payload, revision) => {
       wsRef.current?.send(
-        JSON.stringify({ type: "event", id, event, payload: payload ?? null })
+        JSON.stringify({ type: "event", id, event, payload: payload ?? null, revision })
       );
     },
     []
@@ -36,7 +40,13 @@ function useServerUI() {
             next.set(m.id, { id: m.id, kind: m.kind, props: m.props, events: m.events, children: m.children });
           } else if (m.type === "update") {
             const existing = next.get(m.id);
-            if (existing) next.set(m.id, { ...existing, props: { ...existing.props, ...m.props } });
+            if (existing) {
+              const updated = { ...existing, props: { ...existing.props, ...m.props } };
+              if (existing.kind === "Input" && "value" in m.props) {
+                updated.valueUpdate = m.props;
+              }
+              next.set(m.id, updated);
+            }
           } else if (m.type === "children") {
             const existing = next.get(m.id);
             if (existing) next.set(m.id, { ...existing, children: m.children });
@@ -65,13 +75,20 @@ function InputNode({
   sendEvent,
 }: {
   node: NodeData;
-  sendEvent: (id: string, event: string, payload?: unknown) => void;
+  sendEvent: SendEvent;
 }) {
   const [localValue, setLocalValue] = useState((node.props.value as string) ?? "");
 
+  const revision = useRef(0);
+  const { valueUpdate } = node;
+
   useEffect(() => {
-    setLocalValue((node.props.value as string) ?? "");
-  }, [node.props.value]);
+    if (!valueUpdate) return;
+    const { value, ackRevision } = valueUpdate;
+    if (ackRevision === undefined || ackRevision === revision.current) {
+      setLocalValue(value ?? "");
+    }
+  }, [valueUpdate]);
 
   return (
     <input
@@ -81,7 +98,8 @@ function InputNode({
       onChange={(e) => {
         setLocalValue(e.target.value);
         if (node.events.includes("change")) {
-          sendEvent(node.id, "change", e.target.value);
+          revision.current += 1;
+          sendEvent(node.id, "change", e.target.value, revision.current);
         }
       }}
     />
@@ -95,7 +113,7 @@ function ServerNode({
 }: {
   id: string;
   nodes: TreeState;
-  sendEvent: (id: string, event: string, payload?: unknown) => void;
+  sendEvent: SendEvent;
 }) {
   const node = nodes.get(id);
   if (!node) return null;
