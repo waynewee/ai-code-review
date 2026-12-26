@@ -81,7 +81,7 @@ class Component {
   }
 
   destroy() {
-    this.sdk._registry.delete(this.id);
+    if (!this.sdk._registry.delete(this.id) || !this._created) return;
     this.sdk._enqueue({ type: "destroy", id: this.id });
   }
 }
@@ -159,7 +159,7 @@ class SDK {
     const batch = [];
 
     const visit = (c) => {
-      if (visited.has(c.id)) return;
+      if (!this._registry.has(c.id) || visited.has(c.id)) return;
       visited.add(c.id);
       for (const child of c._children) {
         if (pendingSet.has(child)) visit(child);
@@ -169,10 +169,21 @@ class SDK {
 
     for (const c of pending) visit(c);
 
-    for (const message of this._pendingMessages) batch.push(message);
+    // A component may have been removed since the operation was queued.
+    for (const message of this._pendingMessages) {
+      if (message.type === "destroy" || this._registry.has(message.id)) {
+        batch.push(message);
+      }
+    }
     this._pendingMessages = [];
 
     if (this.ws.readyState !== 1 /* OPEN */) return;
+    for (const message of batch) {
+      if (message.children) {
+        message.children = message.children.filter((id) => this._registry.has(id));
+      }
+    }
+
     if (batch.length === 1) {
       this.ws.send(JSON.stringify(batch[0]));
     } else if (batch.length > 1) {

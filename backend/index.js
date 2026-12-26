@@ -7,7 +7,7 @@ wss.on("connection", (ws) => {
   console.log("Client connected");
 
   const sdk = new SDK(ws);
-  const todos = []; // { text, container, label, editBtn, deleteBtn, editInput?, saveBtn? }
+  const todos = []; // { text, container, label?, editBtn?, deleteBtn, editInput?, saveBtn? }
   let currentInputValue = "";
 
   // --- Layout ---
@@ -82,6 +82,8 @@ wss.on("connection", (ws) => {
     // Destroy the outgoing nodes so they don't become orphaned roots on the client.
     todo.label.destroy();
     todo.editBtn.destroy();
+    delete todo.label;
+    delete todo.editBtn;
 
     todo.container.children(editInput, saveBtn, todo.deleteBtn);
     todo.editInput = editInput;
@@ -116,8 +118,8 @@ wss.on("connection", (ws) => {
     todoList.children(...todos.map((t) => t.container));
     todo.editInput?.destroy();
     todo.saveBtn?.destroy();
-    todo.label.destroy();
-    todo.editBtn.destroy();
+    todo.label?.destroy();
+    todo.editBtn?.destroy();
     todo.deleteBtn.destroy();
     todo.container.destroy();
   }

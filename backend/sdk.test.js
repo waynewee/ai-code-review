@@ -60,3 +60,50 @@ test("a socket closed before transmission receives no frame", async () => {
   await Promise.resolve();
   assert.deepEqual(frames, []);
 });
+
+test("destroy cancels pending creation without sending an empty batch", async () => {
+  const { sdk, frames } = setup();
+  const child = sdk.button();
+  child.destroy();
+  child.destroy();
+  await Promise.resolve();
+  assert.deepEqual(frames, []);
+});
+
+test("destroy suppresses queued and subsequent mutations and runs only once", async () => {
+  const { sdk, frames } = setup();
+  const parent = sdk.container();
+  await Promise.resolve();
+  parent.update().style({ color: "red" }).flush();
+  parent.children();
+  parent.destroy();
+  parent.destroy();
+  await Promise.resolve();
+  parent.update().style({ color: "blue" }).flush();
+  parent.children();
+  parent.destroy();
+  await Promise.resolve();
+
+  assert.deepEqual(frames.slice(1), [{ type: "destroy", id: parent.id }]);
+});
+
+test("create and children messages exclude removed child IDs", async () => {
+  const { sdk, frames } = setup();
+  const list = sdk.container();
+  const old = sdk.text();
+  await Promise.resolve();
+
+  const transient = sdk.button();
+  const row = sdk.container().children(old, transient);
+  list.children(old, row, transient);
+  transient.destroy();
+  old.destroy();
+  await Promise.resolve();
+
+  const [create, children, destroy] = frames[1].messages;
+  assert.equal(create.id, row.id);
+  assert.deepEqual(create.children, []);
+  assert.deepEqual(children, { type: "children", id: list.id, children: [row.id] });
+  assert.deepEqual(destroy, { type: "destroy", id: old.id });
+  assert.equal(frames[1].messages.length, 3);
+});
