@@ -40,6 +40,9 @@ function useServerUI() {
           } else if (m.type === "children") {
             const existing = next.get(m.id);
             if (existing) next.set(m.id, { ...existing, children: m.children });
+          } else if (m.type === "events") {
+            const existing = next.get(m.id);
+            if (existing) next.set(m.id, { ...existing, events: m.events });
           } else if (m.type === "destroy") {
             next.delete(m.id);
           }
