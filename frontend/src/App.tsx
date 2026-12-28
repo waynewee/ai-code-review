@@ -71,15 +71,23 @@ function InputNode({
   sendEvent: (id: string, event: string, payload?: unknown) => void;
 }) {
   const [localValue, setLocalValue] = useState((node.props.value as string) ?? "");
+  const inputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     setLocalValue((node.props.value as string) ?? "");
   }, [node.props.value]);
 
+  // Focus on mount when the server marks the input as autoFocus.
+  useEffect(() => {
+    if (node.props.autoFocus) inputRef.current?.focus();
+  }, [node.props.autoFocus]);
+
   return (
     <input
+      ref={inputRef}
       style={node.props.style as React.CSSProperties}
       placeholder={node.props.placeholder as string}
+      aria-label={node.props.label as string | undefined}
       value={localValue}
       onChange={(e) => {
         setLocalValue(e.target.value);
@@ -117,6 +125,7 @@ function ServerNode({
     return (
       <button
         style={props.style as React.CSSProperties}
+        aria-label={props.ariaLabel as string | undefined}
         onClick={
           events.includes("click") ? () => sendEvent(id, "click") : undefined
         }

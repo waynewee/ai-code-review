@@ -16,12 +16,14 @@ wss.on("connection", (ws) => {
   const input = sdk
     .input()
     .placeholder("What needs to be done?")
+    .label("New todo")
     .style({ flex: "1", padding: "8px", fontSize: "14px", border: "1px solid #ccc", borderRadius: "4px" })
     .on("change", (value) => { currentInputValue = value; });
 
   const addButton = sdk
     .button()
     .text("Add")
+    .ariaLabel("Add todo")
     .style({ padding: "8px 16px", cursor: "pointer", borderRadius: "4px", border: "none", background: "#4f46e5", color: "#fff", fontSize: "14px" })
     .on("click", handleAdd);
 
@@ -47,11 +49,13 @@ wss.on("connection", (ws) => {
     const editBtn = sdk
       .button()
       .text("Edit")
+      .ariaLabel(`Edit ${text}`)
       .style({ padding: "4px 10px", cursor: "pointer", borderRadius: "4px", border: "1px solid #ccc", background: "#fff", fontSize: "12px" })
       .on("click", () => handleEdit(todo));
     const deleteBtn = sdk
       .button()
       .text("Delete")
+      .ariaLabel(`Delete ${text}`)
       .style({ padding: "4px 10px", cursor: "pointer", borderRadius: "4px", border: "1px solid #ccc", background: "#fff", fontSize: "12px" })
       .on("click", () => handleDelete(todo));
     const container = sdk
@@ -70,12 +74,15 @@ wss.on("connection", (ws) => {
     const editInput = sdk
       .input()
       .value(todo.text)
+      .label("Edit todo text")
+      .autoFocus()
       .style({ flex: "1", padding: "6px", fontSize: "14px", border: "1px solid #4f46e5", borderRadius: "4px" })
       .on("change", (v) => { editState.value = v; });
 
     const saveBtn = sdk
       .button()
       .text("Save")
+      .ariaLabel("Save edit")
       .style({ padding: "4px 10px", cursor: "pointer", borderRadius: "4px", border: "none", background: "#4f46e5", color: "#fff", fontSize: "12px" })
       .on("click", () => handleSave(todo, editInput, saveBtn, editState));
 
@@ -97,6 +104,7 @@ wss.on("connection", (ws) => {
     const editBtn = sdk
       .button()
       .text("Edit")
+      .ariaLabel(`Edit ${newText}`)
       .style({ padding: "4px 10px", cursor: "pointer", borderRadius: "4px", border: "1px solid #ccc", background: "#fff", fontSize: "12px" })
       .on("click", () => handleEdit(todo));
 
@@ -108,6 +116,7 @@ wss.on("connection", (ws) => {
     todo.label = label;
     todo.editBtn = editBtn;
     todo.container.children(label, editBtn, todo.deleteBtn);
+    todo.deleteBtn.update().ariaLabel(`Delete ${newText}`).flush();
   }
 
   function handleDelete(todo) {

@@ -26,6 +26,11 @@ class Component {
     return this._setProp("style", styleObj);
   }
 
+  // Accessible name for the rendered element (maps to aria-label).
+  ariaLabel(val) {
+    return this._setProp("ariaLabel", val);
+  }
+
   // Registers an event handler server-side. Tells the client to emit this event via WS.
   // Safe to call after the component has been flushed: the client is sent an
   // "events" message so it starts emitting any newly registered events.
@@ -125,6 +130,16 @@ class Input extends Component {
 
   value(val) {
     return this._setProp("value", val);
+  }
+
+  // Accessible name for the input (maps to aria-label).
+  label(val) {
+    return this._setProp("label", val);
+  }
+
+  // Moves focus to the input when it mounts on the client.
+  autoFocus(val = true) {
+    return this._setProp("autoFocus", val);
   }
 }
 
