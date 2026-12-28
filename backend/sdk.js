@@ -26,10 +26,25 @@ class Component {
     return this._setProp("style", styleObj);
   }
 
+  // Accessible name for the rendered element (maps to aria-label).
+  ariaLabel(val) {
+    return this._setProp("ariaLabel", val);
+  }
+
   // Registers an event handler server-side. Tells the client to emit this event via WS.
-  // Must be called before the component is flushed (create-time only).
+  // Safe to call after the component has been flushed: the client is sent an
+  // "events" message so it starts emitting any newly registered events.
   on(event, handler) {
     this._eventHandlers[event] = handler;
+    if (this._created) {
+      this.sdk._scheduleCallback(() => {
+        this.sdk._send({
+          type: "events",
+          id: this.id,
+          events: Object.keys(this._eventHandlers),
+        });
+      });
+    }
     return this;
   }
 
@@ -51,8 +66,9 @@ class Component {
   }
 
   // Enters update mode. Subsequent prop calls are buffered until .flush().
+  // Repeated calls accumulate into the same buffer instead of discarding it.
   update() {
-    this._updatePending = {};
+    if (this._updatePending === null) this._updatePending = {};
     return this;
   }
 
@@ -114,6 +130,16 @@ class Input extends Component {
 
   value(val) {
     return this._setProp("value", val);
+  }
+
+  // Accessible name for the input (maps to aria-label).
+  label(val) {
+    return this._setProp("label", val);
+  }
+
+  // Moves focus to the input when it mounts on the client.
+  autoFocus(val = true) {
+    return this._setProp("autoFocus", val);
   }
 }
 
