@@ -23,7 +23,8 @@ class Component {
   }
 
   style(styleObj) {
-    return this._setProp("style", styleObj);
+    // CSS values are flat. Snapshot them before the caller reuses the object.
+    return this._setProp("style", styleObj == null ? styleObj : { ...styleObj });
   }
 
   // Registers an event handler server-side. Tells the client to emit this event via WS.
@@ -33,18 +34,14 @@ class Component {
     return this;
   }
 
-  // Sets or replaces children. If the component is already created, defers the
-  // children update message until after any pending creates have been flushed,
-  // ensuring child IDs are known on the client before the parent references them.
+  // Before creation, the initial message already includes the child IDs.
   children(...components) {
     this._children = components;
     if (this._created) {
-      this.sdk._scheduleCallback(() => {
-        this.sdk._send({
-          type: "children",
-          id: this.id,
-          children: components.map((c) => c.id),
-        });
+      this.sdk._enqueue({
+        type: "children",
+        id: this.id,
+        children: components.map((c) => c.id),
       });
     }
     return this;
@@ -56,26 +53,28 @@ class Component {
     return this;
   }
 
-  // Sends the buffered prop diff and exits update mode.
+  // Commit the diff locally. Pending creates will pick up the new props directly.
   flush() {
     if (this._updatePending !== null) {
-      this.sdk._send({ type: "update", id: this.id, props: this._updatePending });
       Object.assign(this._props, this._updatePending);
+      if (this._created) {
+        this.sdk._enqueue({ type: "update", id: this.id, props: this._updatePending });
+      }
       this._updatePending = null;
     }
     return this;
   }
 
-  _sendCreate() {
+  _createMessage() {
     this._created = true;
-    this.sdk._send({
+    return {
       type: "create",
       id: this.id,
       kind: this.constructor.name,
       props: { ...this._props },
       events: Object.keys(this._eventHandlers),
       children: this._children.map((c) => c.id),
-    });
+    };
   }
 
   _dispatch(event, payload) {
@@ -84,12 +83,7 @@ class Component {
   }
 
   destroy() {
-    this.sdk._registry.delete(this.id);
-    // Schedule the destroy into the batch so it is always sent atomically
-    // alongside any creates/children updates triggered in the same event cycle.
-    this.sdk._scheduleCallback(() => {
-      this.sdk._send({ type: "destroy", id: this.id });
-    });
+    this.sdk._unregister(this);
   }
 }
 
@@ -108,11 +102,20 @@ class Text extends Component {
 class Container extends Component {}
 
 class Input extends Component {
+  _dispatch(event, payload, editId) {
+    if (event === "change") {
+      this._editId = Number.isSafeInteger(editId) && editId > 0 ? editId : undefined;
+    }
+    super._dispatch(event, payload);
+  }
+
   placeholder(val) {
     return this._setProp("placeholder", val);
   }
 
   value(val) {
+    // Bind the value to the edit known now, not to a later edit at flush time.
+    if (this._editId !== undefined) this._setProp("editId", this._editId);
     return this._setProp("value", val);
   }
 }
@@ -121,8 +124,8 @@ class SDK {
   constructor(ws) {
     this.ws = ws;
     this._registry = new Map();
-    this._pendingCreates = [];
-    this._pendingCallbacks = [];
+    this._pendingCreates = new Set();
+    this._pendingMessages = [];
     this._flushScheduled = false;
 
     ws.on("message", (rawData) => {
@@ -130,7 +133,7 @@ class SDK {
         const msg = JSON.parse(rawData);
         if (msg.type === "event") {
           const component = this._registry.get(msg.id);
-          if (component) component._dispatch(msg.event, msg.payload ?? null);
+          if (component) component._dispatch(msg.event, msg.payload ?? null, msg.editId);
         }
       } catch (err) {
         console.error("Failed to parse client message:", err);
@@ -140,14 +143,19 @@ class SDK {
 
   _register(component) {
     this._registry.set(component.id, component);
-    this._pendingCreates.push(component);
+    this._pendingCreates.add(component);
     this._scheduleFlush();
   }
 
-  // Schedules a callback to run after the next create flush.
-  // Used for deferred children updates that depend on pending creates.
-  _scheduleCallback(cb) {
-    this._pendingCallbacks.push(cb);
+  _unregister(component) {
+    if (!this._registry.delete(component.id)) return;
+    // The client never saw a pending component, so cancel both operations.
+    if (this._pendingCreates.delete(component)) return;
+    this._enqueue({ type: "destroy", id: component.id });
+  }
+
+  _enqueue(message) {
+    this._pendingMessages.push(message);
     this._scheduleFlush();
   }
 
@@ -160,49 +168,40 @@ class SDK {
 
   _flush() {
     this._flushScheduled = false;
-    this._batchBuffer = [];
 
     // Topological sort (post-order DFS) so children are created before parents.
-    const pending = this._pendingCreates.splice(0);
-    const pendingSet = new Set(pending);
     const visited = new Set();
-    const sorted = [];
+    const batch = [];
 
     const visit = (c) => {
       if (visited.has(c.id)) return;
       visited.add(c.id);
       for (const child of c._children) {
-        if (pendingSet.has(child)) visit(child);
+        if (this._pendingCreates.has(child)) visit(child);
       }
-      sorted.push(c);
+      batch.push(c._createMessage());
     };
 
-    for (const c of pending) visit(c);
-    for (const c of sorted) c._sendCreate();
+    for (const c of this._pendingCreates) visit(c);
+    this._pendingCreates.clear();
 
-    // Run deferred callbacks (e.g. dynamic children updates on already-created components).
-    const callbacks = this._pendingCallbacks.splice(0);
-    for (const cb of callbacks) cb();
-
-    // Emit all messages from this flush as a single atomic batch so the client
-    // never renders intermediate states (e.g. newly created nodes with no parent).
-    const batch = this._batchBuffer;
-    this._batchBuffer = null;
-    if (batch.length === 1) {
-      this.ws.send(JSON.stringify(batch[0]));
-    } else if (batch.length > 1) {
-      this.ws.send(JSON.stringify({ type: "batch", messages: batch }));
+    // Destruction supersedes any queued changes to the same component.
+    for (const message of this._pendingMessages) {
+      if (message.type !== "destroy" && !this._registry.has(message.id)) continue;
+      batch.push(message);
     }
-  }
+    this._pendingMessages = [];
+    if (this.ws.readyState !== 1 /* OPEN */ || !batch.length) return;
 
-  _send(msg) {
-    if (this.ws.readyState !== 1 /* OPEN */) return;
-    // If we're inside a flush, buffer the message into the batch.
-    if (this._batchBuffer !== null) {
-      this._batchBuffer.push(msg);
-      return;
+    // Both create and children messages can reference a child removed this turn.
+    for (const message of batch) {
+      if (message.children) {
+        message.children = message.children.filter((id) => this._registry.has(id));
+      }
     }
-    this.ws.send(JSON.stringify(msg));
+
+    const frame = batch.length === 1 ? batch[0] : { type: "batch", messages: batch };
+    this.ws.send(JSON.stringify(frame));
   }
 
   button() {
