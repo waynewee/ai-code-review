@@ -51,8 +51,9 @@ class Component {
   }
 
   // Enters update mode. Subsequent prop calls are buffered until .flush().
+  // Repeated calls accumulate into the same buffer instead of discarding it.
   update() {
-    this._updatePending = {};
+    if (this._updatePending === null) this._updatePending = {};
     return this;
   }
 
