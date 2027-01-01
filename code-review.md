@@ -89,3 +89,39 @@ Behavior:
 ### Trade-off
 
 The notification uses a new protocol message type, which requires both sides to understand it. For a larger app, a dedicated notification channel or a shared error contract may be cleaner than ad-hoc message types.
+## 3. Change Summary: Add Input Clearing, Edit Cancel, and Enter Submission
+
+Fixed Add so the input is cleared after a successful add, preventing subsequent Add clicks from doing nothing. Added a Cancel button during edit that restores the todo to its previous state. Added Enter-key submission for every input: the main input triggers Add and an edit input triggers Save.
+
+Files changed:
+- `backend/index.js` — `handleAdd` clears `currentInputValue` and updates the input value to empty; `handleEdit` creates a Cancel button; `handleSave` and `handleCancel` destroy it; `handleCancel` restores label/edit button without changing text.
+- `frontend/src/App.tsx` — `InputNode` is now a `forwardRef` component exposing `handleClear` through `useImperativeHandle`; the Add button calls that ref instead of manipulating the DOM directly. `InputNode` also handles Enter by calling an `onEnter` callback. `ServerNode` passes the owning parent so it can find the sibling `Add` or `Save` button and trigger that button's click.
+- `frontend/src/index.less` — styles for `todo-cancel-button` (shares edit/delete button rules).
+
+Behavior:
+- After adding a todo, the input field is cleared and server state reset.
+- Editing shows Save and Cancel; Cancel restores original label and Edit button.
+- Delete cleans up cancel button too.
+- Pressing Enter in the main input clicks Add; pressing Enter in an edit input clicks Save.
+
+### Why the Previous Approach Was Problematic
+1. Input not cleared caused state mismatch and unresponsive Add.
+2. Edit had no way to abort, forcing save or delete.
+3. There was no keyboard submission, so users had to click the button after typing.
+
+### Why the New Approach Is Better
+1. Clearing keeps client/server input state aligned.
+2. Cancel restores previous UI and data without side effects.
+3. Enter reuses the existing button handlers, so submission logic stays in one place on the server.
+4. Exposing `handleClear` through a ref keeps the input controlled and avoids direct DOM mutation that could desynchronize React state.
+
+### Code Quality Takeaways
+- Reset transient input state after successful actions.
+- Provide reversible edit flows.
+- Map keyboard shortcuts to existing server-driven actions instead of duplicating behavior.
+- Use imperative handles only where a child must expose an action to a parent, and keep data flow otherwise controlled.
+
+### Trade-off
+- Cancel recreates nodes, increasing churn.
+- Enter submission relies on the input's parent containing an Add or Save button; more complex layouts would need explicit submission wiring.
+- Ref-based imperative APIs add indirection compared with declarative props.

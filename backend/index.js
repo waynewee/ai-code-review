@@ -10,7 +10,8 @@ wss.on("connection", (ws) => {
   const todos = []; // { text, container, label, editBtn, deleteBtn, editInput?, saveBtn? }
   let currentInputValue = "";
 
-  const DUPLICATE_EXIST_MESSAGE = "The task has existed, please check the todo list";
+  const DUPLICATE_EXIST_MESSAGE =
+    "The task has existed, please check the todo list";
 
   // --- Layout ---
   const title = sdk.text().text("Todo List").className("todo-title");
@@ -19,7 +20,9 @@ wss.on("connection", (ws) => {
     .input()
     .placeholder("What needs to be done?")
     .className("todo-input")
-    .on("change", (value) => { currentInputValue = value; });
+    .on("change", (value) => {
+      currentInputValue = value;
+    });
 
   const addButton = sdk
     .button()
@@ -29,16 +32,13 @@ wss.on("connection", (ws) => {
 
   const inputRow = sdk.container().className("todo-input-row");
   const todoList = sdk.container().className("todo-list");
-  const app = sdk
-    .container()
-    .className("todo-app");
+  const app = sdk.container().className("todo-app");
 
   inputRow.children(input, addButton);
   app.children(title, inputRow, todoList);
 
   // --- Handlers ---
   function handleAdd() {
-    console.log("Add button clicked");
     const text = currentInputValue.trim();
     if (!text) return;
 
@@ -62,9 +62,7 @@ wss.on("connection", (ws) => {
       .text("Delete")
       .className("todo-delete-button")
       .on("click", () => handleDelete(todo));
-    const container = sdk
-      .container()
-      .className("todo-item");
+    const container = sdk.container().className("todo-item");
 
     container.children(label, editBtn, deleteBtn);
     Object.assign(todo, { label, editBtn, deleteBtn, container });
@@ -79,24 +77,35 @@ wss.on("connection", (ws) => {
       .input()
       .value(todo.text)
       .className("todo-edit-input")
-      .on("change", (v) => { editState.value = v; });
+      .on("change", (v) => {
+        editState.value = v;
+      });
 
     const saveBtn = sdk
       .button()
       .text("Save")
       .className("todo-save-button")
-      .on("click", () => handleSave(todo, editInput, saveBtn, editState));
+      .on("click", () =>
+        handleSave(todo, editInput, saveBtn, cancelBtn, editState),
+      );
+
+    const cancelBtn = sdk
+      .button()
+      .text("Cancel")
+      .className("todo-edit-button")
+      .on("click", () => handleCancel(todo, editInput, saveBtn, cancelBtn));
 
     // Destroy the outgoing nodes so they don't become orphaned roots on the client.
     todo.label.destroy();
     todo.editBtn.destroy();
 
-    todo.container.children(editInput, saveBtn, todo.deleteBtn);
+    todo.container.children(editInput, saveBtn, cancelBtn, todo.deleteBtn);
     todo.editInput = editInput;
     todo.saveBtn = saveBtn;
+    todo.cancelBtn = cancelBtn;
   }
 
-  function handleSave(todo, editInput, saveBtn, editState) {
+  function handleSave(todo, editInput, saveBtn, cancelBtn, editState) {
     const newText = editState.value.trim() || todo.text;
 
     if (
@@ -119,8 +128,30 @@ wss.on("connection", (ws) => {
 
     editInput.destroy();
     saveBtn.destroy();
+    cancelBtn.destroy();
     delete todo.editInput;
     delete todo.saveBtn;
+    delete todo.cancelBtn;
+
+    todo.label = label;
+    todo.editBtn = editBtn;
+    todo.container.children(label, editBtn, todo.deleteBtn);
+  }
+
+  function handleCancel(todo, editInput, saveBtn, cancelBtn) {
+    editInput.destroy();
+    saveBtn.destroy();
+    cancelBtn.destroy();
+    delete todo.editInput;
+    delete todo.saveBtn;
+    delete todo.cancelBtn;
+
+    const label = sdk.text().text(todo.text).className("todo-label");
+    const editBtn = sdk
+      .button()
+      .text("Edit")
+      .className("todo-edit-button")
+      .on("click", () => handleEdit(todo));
 
     todo.label = label;
     todo.editBtn = editBtn;
@@ -133,6 +164,7 @@ wss.on("connection", (ws) => {
     todoList.children(...todos.map((t) => t.container));
     todo.editInput?.destroy();
     todo.saveBtn?.destroy();
+    todo.cancelBtn?.destroy();
     todo.label.destroy();
     todo.editBtn.destroy();
     todo.deleteBtn.destroy();
