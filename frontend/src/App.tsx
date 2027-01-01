@@ -75,7 +75,7 @@ function InputNode({
 
   return (
     <input
-      style={node.props.style as React.CSSProperties}
+      className={node.props.className as string}
       placeholder={node.props.placeholder as string}
       value={localValue}
       onChange={(e) => {
@@ -113,7 +113,7 @@ function ServerNode({
   if (kind === "Button") {
     return (
       <button
-        style={props.style as React.CSSProperties}
+        className={props.className as string}
         onClick={
           events.includes("click") ? () => sendEvent(id, "click") : undefined
         }
@@ -126,7 +126,7 @@ function ServerNode({
 
   if (kind === "Text") {
     return (
-      <span style={props.style as React.CSSProperties}>
+      <span className={props.className as string}>
         {props.text as string}
         {childElements}
       </span>
@@ -134,7 +134,7 @@ function ServerNode({
   }
 
   if (kind === "Container") {
-    return <div style={props.style as React.CSSProperties}>{childElements}</div>;
+    return <div className={props.className as string}>{childElements}</div>;
   }
 
   return null;

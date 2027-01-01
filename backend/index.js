@@ -11,25 +11,25 @@ wss.on("connection", (ws) => {
   let currentInputValue = "";
 
   // --- Layout ---
-  const title = sdk.text().text("Todo List").style({ fontSize: "24px", fontWeight: "bold", marginBottom: "16px", display: "block" });
+  const title = sdk.text().text("Todo List").className("todo-title");
 
   const input = sdk
     .input()
     .placeholder("What needs to be done?")
-    .style({ flex: "1", padding: "8px", fontSize: "14px", border: "1px solid #ccc", borderRadius: "4px" })
+    .className("todo-input")
     .on("change", (value) => { currentInputValue = value; });
 
   const addButton = sdk
     .button()
     .text("Add")
-    .style({ padding: "8px 16px", cursor: "pointer", borderRadius: "4px", border: "none", background: "#4f46e5", color: "#fff", fontSize: "14px" })
+    .className("todo-add-button")
     .on("click", handleAdd);
 
-  const inputRow = sdk.container().style({ display: "flex", gap: "8px", marginBottom: "16px" });
-  const todoList = sdk.container().style({ display: "flex", flexDirection: "column", gap: "8px" });
+  const inputRow = sdk.container().className("todo-input-row");
+  const todoList = sdk.container().className("todo-list");
   const app = sdk
     .container()
-    .style({ padding: "32px", fontFamily: "sans-serif", maxWidth: "420px", margin: "40px auto" });
+    .className("todo-app");
 
   inputRow.children(input, addButton);
   app.children(title, inputRow, todoList);
@@ -43,20 +43,20 @@ wss.on("connection", (ws) => {
     input.update().value("").flush();
 
     const todo = { text };
-    const label = sdk.text().text(text).style({ flex: "1" });
+    const label = sdk.text().text(text).className("todo-label");
     const editBtn = sdk
       .button()
       .text("Edit")
-      .style({ padding: "4px 10px", cursor: "pointer", borderRadius: "4px", border: "1px solid #ccc", background: "#fff", fontSize: "12px" })
+      .className("todo-edit-button")
       .on("click", () => handleEdit(todo));
     const deleteBtn = sdk
       .button()
       .text("Delete")
-      .style({ padding: "4px 10px", cursor: "pointer", borderRadius: "4px", border: "1px solid #ccc", background: "#fff", fontSize: "12px" })
+      .className("todo-delete-button")
       .on("click", () => handleDelete(todo));
     const container = sdk
       .container()
-      .style({ display: "flex", alignItems: "center", gap: "8px", padding: "10px", border: "1px solid #e5e7eb", borderRadius: "4px", background: "#fafafa" });
+      .className("todo-item");
 
     container.children(label, editBtn, deleteBtn);
     Object.assign(todo, { label, editBtn, deleteBtn, container });
@@ -70,13 +70,13 @@ wss.on("connection", (ws) => {
     const editInput = sdk
       .input()
       .value(todo.text)
-      .style({ flex: "1", padding: "6px", fontSize: "14px", border: "1px solid #4f46e5", borderRadius: "4px" })
+      .className("todo-edit-input")
       .on("change", (v) => { editState.value = v; });
 
     const saveBtn = sdk
       .button()
       .text("Save")
-      .style({ padding: "4px 10px", cursor: "pointer", borderRadius: "4px", border: "none", background: "#4f46e5", color: "#fff", fontSize: "12px" })
+      .className("todo-save-button")
       .on("click", () => handleSave(todo, editInput, saveBtn, editState));
 
     // Destroy the outgoing nodes so they don't become orphaned roots on the client.
@@ -93,11 +93,11 @@ wss.on("connection", (ws) => {
     todo.text = newText;
 
     // Recreate label and editBtn since they were destroyed on entering edit mode.
-    const label = sdk.text().text(newText).style({ flex: "1" });
+    const label = sdk.text().text(newText).className("todo-label");
     const editBtn = sdk
       .button()
       .text("Edit")
-      .style({ padding: "4px 10px", cursor: "pointer", borderRadius: "4px", border: "1px solid #ccc", background: "#fff", fontSize: "12px" })
+      .className("todo-edit-button")
       .on("click", () => handleEdit(todo));
 
     editInput.destroy();

@@ -22,8 +22,8 @@ class Component {
     return this;
   }
 
-  style(styleObj) {
-    return this._setProp("style", styleObj);
+  className(val) {
+    return this._setProp("className", val);
   }
 
   // Registers an event handler server-side. Tells the client to emit this event via WS.
