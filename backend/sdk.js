@@ -115,6 +115,10 @@ class Input extends Component {
   value(val) {
     return this._setProp("value", val);
   }
+
+  autoFocus(val) {
+    return this._setProp("autoFocus", val);
+  }
 }
 
 class SDK {

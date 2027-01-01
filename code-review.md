@@ -125,3 +125,40 @@ Behavior:
 - Cancel recreates nodes, increasing churn.
 - Enter submission relies on the input's parent containing an Add or Save button; more complex layouts would need explicit submission wiring.
 - Ref-based imperative APIs add indirection compared with declarative props.
+
+## 4. Change Summary: Input Focus After Add and Edit Inputs Auto-Focus
+
+Added focus management so the main input regains focus after clicking Add whether the add succeeds or fails, and the edit input receives focus automatically when it appears.
+
+Files changed:
+
+- `backend/index.js` — `handleEdit` marks the new edit input with `autoFocus(true)` so the SDK sends the prop to the client.
+- `backend/sdk.js` — added `autoFocus(val)` to `Input` so the attribute can be set through the SDK.
+- `frontend/src/App.tsx` — `InputHandle` now exposes `focus`; `InputNode` attaches a ref to the underlying `<input>` and passes the `autoFocus` prop through; the Add button handler calls `inputRef.current?.focus()` after submitting the click, before the conditional clear.
+
+Behavior:
+
+- After clicking Add, focus returns to the main input whether the todo was added, rejected as a duplicate, or the input was empty.
+- When Edit is clicked, the edit input is created with `autoFocus` and receives focus as soon as it mounts; Save and Cancel leave the edit input as the focused control.
+
+### Why the Previous Approach Was Problematic
+
+1. Clicking Add moved focus to the button, so the user had to click or tab back into the input to type the next todo; a failed add left focus on the button with no clear next step.
+2. Editing required a second click or tab to reach the edit input, slowing the edit flow and making keyboard editing less direct.
+
+### Why the New Approach Is Better
+
+1. Returning focus keeps the add loop continuous: the user can type the next todo immediately after Add, whether the add succeeded or failed.
+2. `autoFocus` on the edit input makes editing reachable by keyboard and removes an extra click.
+3. Focus is wired through the existing imperative handle and SDK props, keeping it close to the server-driven data flow instead of adding a parallel focus channel.
+
+### Code Quality Takeaways
+
+- Preserve focus after actions that clear or validate input, since focus loss is a common source of friction.
+- Use declarative mount-time focus (`autoFocus`) when the focused element is newly created, and imperative focus when focus must be restored after an action.
+- Keep focus management separate from validation and business logic.
+
+### Trade-off
+
+- The main input is focused immediately on click rather than after the server responds; if a future change remounts the input, focus would need re-application.
+- `autoFocus` only fires when the edit input mounts; the current edit flow destroys and recreates the input each time, so this is sufficient, but reusing a persistent input would need an explicit focus effect.

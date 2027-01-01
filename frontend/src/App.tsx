@@ -22,6 +22,7 @@ type TreeState = Map<string, NodeData>;
 type InputHandle = {
   handleClear: () => void;
   getValue: () => string;
+  focus: () => void;
 };
 
 type InputNodeProps = {
@@ -100,6 +101,7 @@ const InputNode = forwardRef<InputHandle | null, InputNodeProps>(
     const [localValue, setLocalValue] = useState(
       (node.props.value as string) ?? "",
     );
+    const inputElementRef = useRef<HTMLInputElement>(null);
 
     useEffect(() => {
       setLocalValue((node.props.value as string) ?? "");
@@ -113,16 +115,19 @@ const InputNode = forwardRef<InputHandle | null, InputNodeProps>(
     };
 
     useImperativeHandle(ref, () => ({
-    handleClear,
-    getValue: () => localValue,
-  }));
+      handleClear,
+      getValue: () => localValue,
+      focus: () => inputElementRef.current?.focus(),
+    }));
 
     return (
       <div className="input-with-clear">
         <input
+          ref={inputElementRef}
           className={node.props.className as string}
           placeholder={node.props.placeholder as string}
           value={localValue}
+          autoFocus={node.props.autoFocus === true}
           onChange={(e) => {
             setLocalValue(e.target.value);
             if (node.events.includes("change")) {
@@ -226,6 +231,7 @@ function ServerNode({
             ? () => {
                 sendEvent(id, "click");
                 if (props.text === "Add") {
+                  inputRef.current?.focus();
                   // clear input value after added, but not when the text duplicates an existing todo
                   const value = inputRef.current?.getValue().trim() ?? "";
                   if (!hasDuplicateTodo(nodes, value)) {

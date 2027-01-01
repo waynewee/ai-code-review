@@ -76,6 +76,7 @@ wss.on("connection", (ws) => {
     const editInput = sdk
       .input()
       .value(todo.text)
+      .autoFocus(true)
       .className("todo-edit-input")
       .on("change", (v) => {
         editState.value = v;
