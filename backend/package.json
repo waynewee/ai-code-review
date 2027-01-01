@@ -2,7 +2,8 @@
   "name": "backend",
   "version": "1.0.0",
   "scripts": {
-    "start": "node index.js"
+    "start": "node index.js",
+    "test": "node --test test/server.test.js test/sdk.test.js"
   },
   "dependencies": {
     "ws": "^8.16.0"

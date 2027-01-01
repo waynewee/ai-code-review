@@ -9,6 +9,9 @@ import React, {
 import { message } from "antd";
 import { CloseCircleOutlined } from "@ant-design/icons";
 
+const PROTOCOL_VERSION = 1;
+const WS_URL = import.meta.env.VITE_WS_URL ?? "ws://localhost:3001";
+
 type NodeData = {
   id: string;
   kind: "Button" | "Text" | "Container" | "Input";
@@ -19,10 +22,25 @@ type NodeData = {
 
 type TreeState = Map<string, NodeData>;
 
+type ServerMessage = {
+  type: string;
+  version?: number;
+  id?: string;
+  kind?: string;
+  nodeType?: string;
+  props?: Record<string, unknown>;
+  events?: string[];
+  children?: string[];
+  messages?: ServerMessage[];
+  content?: unknown;
+};
+
+type ConnectionStatus = "connecting" | "connected" | "disconnected";
+
 type InputHandle = {
+  focus: () => void;
   handleClear: () => void;
   getValue: () => string;
-  focus: () => void;
 };
 
 type InputNodeProps = {
@@ -31,76 +49,164 @@ type InputNodeProps = {
   onEnter?: () => void;
 };
 
+type ButtonActionsRef = React.MutableRefObject<Map<string, () => void>>;
+
+function applyMessage(prev: TreeState, msg: ServerMessage): TreeState {
+  const next = new Map(prev);
+
+  const apply = (m: ServerMessage) => {
+    if (m.type === "create") {
+      if (typeof m.id !== "string" || !m.props || !Array.isArray(m.children))
+        return;
+      next.set(m.id, {
+        id: m.id,
+        kind: (m.nodeType ?? m.kind) as NodeData["kind"],
+        props: m.props,
+        events: m.events ?? [],
+        children: m.children,
+      });
+    } else if (m.type === "update") {
+      if (typeof m.id !== "string") return;
+      const existing = next.get(m.id);
+      if (existing && m.props) {
+        next.set(m.id, {
+          ...existing,
+          props: { ...existing.props, ...m.props },
+        });
+      }
+    } else if (m.type === "children") {
+      if (typeof m.id !== "string") return;
+      const existing = next.get(m.id);
+      if (existing && Array.isArray(m.children)) {
+        next.set(m.id, { ...existing, children: m.children });
+      }
+    } else if (m.type === "destroy") {
+      if (typeof m.id === "string") next.delete(m.id);
+    }
+  };
+
+  if (msg.type === "batch") {
+    if (!Array.isArray(msg.messages)) return prev;
+    for (const m of msg.messages) apply(m);
+  } else {
+    apply(msg);
+  }
+
+  return next;
+}
+
 function useServerUI() {
   const [nodes, setNodes] = useState<TreeState>(new Map());
-  const wsRef = useRef<WebSocket | null>(null);
+  const [status, setStatus] = useState<ConnectionStatus>("connecting");
   const [messageApi, contextHolder] = message.useMessage();
+  const wsRef = useRef<WebSocket | null>(null);
+  const buttonActions = useRef<Map<string, () => void>>(new Map());
+  const reconnectTimerRef = useRef<number | null>(null);
+  const reconnectAttemptRef = useRef(0);
+  const disposedRef = useRef(false);
+  const messageApiRef = useRef(messageApi);
+  useEffect(() => {
+    messageApiRef.current = messageApi;
+  }, [messageApi]);
 
   const sendEvent = useCallback(
     (id: string, event: string, payload?: unknown) => {
-      wsRef.current?.send(
-        JSON.stringify({ type: "event", id, event, payload: payload ?? null }),
+      const ws = wsRef.current;
+      if (!ws || ws.readyState !== WebSocket.OPEN) return;
+      ws.send(
+        JSON.stringify({
+          type: "event",
+          id,
+          event,
+          payload: payload ?? null,
+          version: PROTOCOL_VERSION,
+        }),
       );
     },
     [],
   );
 
   useEffect(() => {
-    const ws = new WebSocket("ws://localhost:3001");
-    wsRef.current = ws;
+    disposedRef.current = false;
+    let ws: WebSocket | null = null;
 
-    ws.onmessage = (e) => {
-      const msg = JSON.parse(e.data);
-      if (msg.type === "notification") {
-        messageApi.open({ type: "error", content: msg.content });
+    const handleMessage = (raw: string) => {
+      let msg: ServerMessage;
+      try {
+        msg = JSON.parse(raw) as ServerMessage;
+      } catch {
+        console.error("Invalid server message");
         return;
       }
-      setNodes((prev) => {
-        const next = new Map(prev);
-        const apply = (m: typeof msg) => {
-          if (m.type === "create") {
-            next.set(m.id, {
-              id: m.id,
-              kind: m.kind,
-              props: m.props,
-              events: m.events,
-              children: m.children,
-            });
-          } else if (m.type === "update") {
-            const existing = next.get(m.id);
-            if (existing)
-              next.set(m.id, {
-                ...existing,
-                props: { ...existing.props, ...m.props },
-              });
-          } else if (m.type === "children") {
-            const existing = next.get(m.id);
-            if (existing) next.set(m.id, { ...existing, children: m.children });
-          } else if (m.type === "destroy") {
-            next.delete(m.id);
-          }
-        };
-        if (msg.type === "batch") {
-          for (const m of msg.messages) apply(m);
-        } else {
-          apply(msg);
-        }
-        return next;
-      });
+
+      if (msg.version !== undefined && msg.version !== PROTOCOL_VERSION) {
+        messageApiRef.current.open({
+          type: "error",
+          content: "Protocol version mismatch. Please reload the page.",
+        });
+        setStatus("disconnected");
+        return;
+      }
+
+      if (msg.type === "notification") {
+        messageApiRef.current.open({
+          type: "error",
+          content: String(msg.content ?? ""),
+        });
+        return;
+      }
+
+      setNodes((prev) => applyMessage(prev, msg));
     };
 
-    return () => ws.close();
+    const connect = () => {
+      if (disposedRef.current) return;
+      setStatus("connecting");
+      ws = new WebSocket(WS_URL);
+      wsRef.current = ws;
+
+      ws.onopen = () => {
+        reconnectAttemptRef.current = 0;
+        setNodes(new Map());
+        setStatus("connected");
+      };
+
+      ws.onmessage = (e) => handleMessage(e.data as string);
+
+      ws.onclose = () => {
+        wsRef.current = null;
+        setStatus("disconnected");
+        if (disposedRef.current) return;
+        const attempt = reconnectAttemptRef.current;
+        reconnectAttemptRef.current += 1;
+        const delay = Math.min(30000, 500 * 2 ** attempt) + Math.random() * 250;
+        reconnectTimerRef.current = window.setTimeout(connect, delay);
+      };
+
+      ws.onerror = () => {
+        ws?.close();
+      };
+    };
+
+    connect();
+
+    return () => {
+      disposedRef.current = true;
+      if (reconnectTimerRef.current !== null) {
+        window.clearTimeout(reconnectTimerRef.current);
+      }
+      ws?.close();
+    };
   }, []);
 
-  return { nodes, sendEvent, contextHolder };
+  return { nodes, sendEvent, contextHolder, status, buttonActions };
 }
 
-// Input needs local state so typing is instant, but syncs when server pushes a value update.
+// Input needs local state so typing is instant, but syncs when the server pushes a value.
 const InputNode = forwardRef<InputHandle | null, InputNodeProps>(
   ({ node, sendEvent, onEnter }, ref) => {
-    const [localValue, setLocalValue] = useState(
-      (node.props.value as string) ?? "",
-    );
+    const initialValue = (node.props.value as string) ?? "";
+    const [localValue, setLocalValue] = useState(initialValue);
     const inputElementRef = useRef<HTMLInputElement>(null);
 
     useEffect(() => {
@@ -112,13 +218,18 @@ const InputNode = forwardRef<InputHandle | null, InputNodeProps>(
       if (node.events.includes("change")) {
         sendEvent(node.id, "change", "");
       }
+      inputElementRef.current?.focus();
     };
 
-    useImperativeHandle(ref, () => ({
-      handleClear,
-      getValue: () => localValue,
-      focus: () => inputElementRef.current?.focus(),
-    }));
+    useImperativeHandle(
+      ref,
+      () => ({
+        handleClear,
+        getValue: () => inputElementRef.current?.value ?? "",
+        focus: () => inputElementRef.current?.focus(),
+      }),
+      [],
+    );
 
     return (
       <div className="input-with-clear">
@@ -126,6 +237,7 @@ const InputNode = forwardRef<InputHandle | null, InputNodeProps>(
           ref={inputElementRef}
           className={node.props.className as string}
           placeholder={node.props.placeholder as string}
+          aria-label={node.props.label as string | undefined}
           value={localValue}
           autoFocus={node.props.autoFocus === true}
           onChange={(e) => {
@@ -142,11 +254,14 @@ const InputNode = forwardRef<InputHandle | null, InputNodeProps>(
           }}
         />
         {localValue && (
-          <CloseCircleOutlined
+          <button
+            type="button"
             className="input-clear-icon"
-            onClick={handleClear}
             aria-label="Clear input"
-          />
+            onClick={handleClear}
+          >
+            <CloseCircleOutlined aria-hidden="true" />
+          </button>
         )}
       </div>
     );
@@ -169,18 +284,44 @@ function ServerNode({
   nodes,
   sendEvent,
   inputRef,
-  parentId,
+  buttonActions,
 }: {
   id: string;
   nodes: TreeState;
   sendEvent: (id: string, event: string, payload?: unknown) => void;
   inputRef: React.RefObject<InputHandle | null>;
+  buttonActions: ButtonActionsRef;
   parentId?: string;
 }) {
   const node = nodes.get(id);
   if (!node) return null;
 
   const { kind, props, events, children } = node;
+
+  const activate = useCallback(() => {
+    if (kind !== "Button") return;
+    sendEvent(id, "click");
+    if (props.text === "Add")
+    if (props.text === "Add") {
+      inputRef.current?.focus();
+      // clear input value after added, but not when the text duplicates an existing todo
+      const value = inputRef.current?.getValue().trim() ?? "";
+      if (!hasDuplicateTodo(nodes, value)) {
+        inputRef.current?.handleClear();
+      }
+    }
+  }, [kind, id, props.text, sendEvent, inputRef]);
+
+  const setButtonRef = useCallback(
+    (el: HTMLButtonElement | null) => {
+      if (kind !== "Button") return;
+      if (el) buttonActions.current.set(id, activate);
+      else if (buttonActions.current.get(id) === activate) {
+        buttonActions.current.delete(id);
+      }
+    },
+    [kind, id, activate, buttonActions],
+  );
 
   const childElements = children.map((childId) => (
     <ServerNode
@@ -189,28 +330,17 @@ function ServerNode({
       nodes={nodes}
       sendEvent={sendEvent}
       inputRef={inputRef}
+      buttonActions={buttonActions}
       parentId={id}
     />
   ));
 
   if (kind === "Input") {
     const ref = props.className === "todo-input" ? inputRef : undefined;
+    const submitId = props.submitId as string | undefined;
     const onEnter = () => {
-      const parent = parentId ? nodes.get(parentId) : undefined;
-      if (!parent) return;
-      for (const childId of parent.children) {
-        const child = nodes.get(childId);
-        if (
-          child?.kind === "Button" &&
-          (child.props.text === "Add" || child.props.text === "Save")
-        ) {
-          sendEvent(childId, "click");
-          if (ref && !hasDuplicateTodo(nodes, ref.current?.getValue().trim() ?? "")) {
-            ref.current?.handleClear();
-          }
-          return;
-        }
-      }
+      const action = submitId ? buttonActions.current.get(submitId) : undefined;
+      if (action) action();
     };
     return (
       <InputNode
@@ -225,22 +355,10 @@ function ServerNode({
   if (kind === "Button") {
     return (
       <button
+        ref={setButtonRef}
         className={props.className as string}
-        onClick={
-          events.includes("click")
-            ? () => {
-                sendEvent(id, "click");
-                if (props.text === "Add") {
-                  inputRef.current?.focus();
-                  // clear input value after added, but not when the text duplicates an existing todo
-                  const value = inputRef.current?.getValue().trim() ?? "";
-                  if (!hasDuplicateTodo(nodes, value)) {
-                    inputRef.current?.handleClear();
-                  }
-                }
-              }
-            : undefined
-        }
+        autoFocus={props.autoFocus === true}
+        onClick={activate}
       >
         {props.text as string}
         {childElements}
@@ -265,10 +383,10 @@ function ServerNode({
 }
 
 export default function App() {
-  const { nodes, sendEvent, contextHolder } = useServerUI();
+  const { nodes, sendEvent, contextHolder, status, buttonActions } =
+    useServerUI();
   const inputRef = useRef<InputHandle | null>(null);
 
-  // Roots are nodes not referenced as a child of any other node.
   const childIds = new Set<string>();
   for (const node of nodes.values()) {
     for (const childId of node.children) childIds.add(childId);
@@ -278,7 +396,12 @@ export default function App() {
   return (
     <>
       {contextHolder}
-      {nodes.size === 0 ? (
+      {status !== "connected" && (
+        <div className={`connection-status connection-status--${status}`}>
+          {status === "connecting" ? "Connecting..." : "Reconnecting..."}
+        </div>
+      )}
+      {status === "connected" && nodes.size === 0 ? (
         <p>Waiting for server...</p>
       ) : (
         roots.map((id) => (
@@ -288,6 +411,7 @@ export default function App() {
             nodes={nodes}
             sendEvent={sendEvent}
             inputRef={inputRef}
+            buttonActions={buttonActions}
           />
         ))
       )}

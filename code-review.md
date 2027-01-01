@@ -162,3 +162,78 @@ Behavior:
 
 - The main input is focused immediately on click rather than after the server responds; if a future change remounts the input, focus would need re-application.
 - `autoFocus` only fires when the edit input mounts; the current edit flow destroys and recreates the input each time, so this is sufficient, but reusing a persistent input would need an explicit focus effect.
+
+## 5. Full Project Review: Findings and Recommended Improvements
+
+Scope: `backend/index.js`, `backend/sdk.js`, `frontend/src/App.tsx`, `frontend/src/index.less`, `frontend/index.html`, `frontend/tsconfig.json`, both `package.json` files, and the build/test setup. `yarn build` passes and the todo flow works; `tsc --noEmit --skipLibCheck` passes; there is no test or lint script. The working tree is clean with four substantial commits.
+
+### 5.1 High-priority defects
+
+**P0-1. Todo state is ephemeral and isolated per WebSocket connection** (`backend/index.js:10`, `frontend/src/App.tsx:48-93`)
+
+- Finding: `todos` is declared inside `wss.on("connection")`, so every connection gets an empty list. Verified with two clients: adding `shared test` on one leaves the other with zero todos. Refreshing, reconnecting, or restarting the server loses all todos, and multiple tabs do not sync.
+- Impact: the app is not a persistent or shared todo list; data loss is user-visible, and per-connection state makes cross-client rules and reconnection/resync difficult.
+- Plan: move state to a central store (in-memory session/room store or a database) keyed by an explicit session/room id; broadcast updates to subscribers (or send per-client deltas) and send a full snapshot on connect. If the assignment intends a single-session PoC, document it as a limitation and add an explicit session id plus persistence instead of silent per-connection state. Add frontend reconnect with backoff and a snapshot/resync protocol.
+
+**P0-2. Client/server duplicate and clear logic are duplicated and can desync; empty adds/edits give unclear feedback** (`frontend/src/App.tsx:156-165, 208-210, 233-239`; `backend/index.js:43-51, 110`)
+
+- Finding: the client independently detects duplicates and clears the input on Add/Enter, while the server also clears on success (`backend/index.js:50-51`). The client can therefore clear based on a stale tree or a rule that differs from the server. Verified: saving a whitespace-only edit leaves the label unchanged (`editState.value.trim() || todo.text`, `backend/index.js:110`), so the edit input's clear icon appears to do nothing on Save. Empty Add returns silently (`backend/index.js:43`).
+- Impact: confusing UX, hidden validation rules, and possible client/server state mismatch.
+- Plan: make the server the single source of truth. Remove the client duplicate check/clear and let the server's value update clear the input, or return an explicit ack/result and clear only on success. Add notifications for empty Add ("Please enter a task") and whitespace-only save ("Task text cannot be empty"); either disallow empty saves and stay in edit mode or define a different explicit action (for example, delete). Centralize submit logic so Enter and button clicks share one path.
+
+**P0-3. Accessibility and focus gaps** (`frontend/src/App.tsx:125-150`; `frontend/src/index.less`)
+
+- Finding: the clear icon is an icon element with `onClick`/`aria-label` but no `role`, `tabIndex`, or keyboard handler, so keyboard and screen-reader users cannot activate it. Inputs have only placeholders, not labels. Focus is lost after Save/Cancel because the edit nodes are destroyed and nothing receives focus. CSS has no `:focus-visible`, hover, or disabled styles, and the clear icon has a small hit area.
+- Impact: WCAG keyboard/screen-reader issues and lost focus after editing.
+- Plan: render the clear action as a real `<button type="button">` containing the icon, with an aria-label and adequate padding/target size; add labels (visually hidden or `aria-label`) for the main and edit inputs; after Save/Cancel, refocus the new Edit button or the main input via an explicit focus request; add `:focus-visible`, hover, and disabled styles; verify that validation messages are announced (antd `message` is usually live, but confirm).
+
+**P1-1. Typecheck/build gate is unreliable; there are no tests or lint** (`frontend/package.json`, `frontend/tsconfig.json`)
+
+- Finding: `tsc --noEmit` fails on dependency type errors: antd 6.7.5 types reference React 19 APIs (`ActionDispatch`, `FragmentInstance`) while the project uses React 18.3.1 and `@types/react` 18.3.33. antd's peer range allows React 18, so this is a types/runtime compatibility gap. There are no `typecheck`, lint, or test scripts; `vite build` uses esbuild and does not typecheck. `tsc --noEmit --skipLibCheck` passes.
+- Impact: CI/typecheck can produce false failures or be skipped; app type errors can hide behind dependency noise; there is no regression safety net.
+- Plan: add a `typecheck` script and set `skipLibCheck: true` (or align antd/React types/versions after verifying runtime support); add ESLint/Prettier; add tests for SDK batching/ordering, backend handlers (duplicate/edit/cancel/delete/empty/long input), and frontend tree/update logic; optionally add a Playwright smoke test for add/edit/delete/focus. Remove the unused default `React` import in `App.tsx:1` if enabling no-unused-vars.
+
+**P1-2. SDK lifecycle/flush robustness and protocol fragility** (`backend/sdk.js:39-51, 86-93, 165-210`; `backend/index.js:73-160`)
+
+- Finding: `destroy()` removes the component from the registry but not from `_pendingCreates`, so a not-yet-created component can be sent as a create then a destroy. `children()` replacement does not destroy removed children, so stale nodes/handlers can remain registered unless callers manually destroy them (the todo code does this manually, which is error-prone). `_flush` has no try/finally, so a throwing callback can leave `_batchBuffer` non-null and `_flushScheduled` false, potentially wedging or dropping messages; the final batch send does not check `readyState`. The protocol has no schema/version, and `kind` uses the class name, so renaming a class breaks the client. Event names/payloads are not validated.
+- Impact: edge-case leaks/wasted messages, possible protocol wedge, and a brittle refactor surface.
+- Plan: track destroyed state and filter pending creates; add a `replaceChildren` helper that diffs and destroys removed children (or require explicit destruction and document it); wrap `_flush` in try/finally with safe error handling and `readyState` checks; add a protocol version/schema and an explicit `type` instead of `constructor.name`; validate message shapes and event names; add unit tests for batching, ordering, destroy, and replace.
+
+**P1-3. Frontend transport and input handling are fragile** (`frontend/src/App.tsx:39-57, 99-154, 198-214`)
+
+- Finding: `JSON.parse(e.data)` has no try/catch, so malformed messages throw in the socket handler. Unknown message types and updates for unknown ids are silently ignored. `sendEvent` does not check `readyState`, so sending after close can throw or drop. There is no connected/error state or reconnect; the UI shows "Waiting for server..." only when the tree is empty and can show stale data after a server restart. `InputNode` syncs local state from `node.props.value` in an effect, which can clobber in-progress typing if the server pushes a value. Enter handling scans the immediate parent's children for a button labeled "Add"/"Save" (`App.tsx:198-214`) and duplicates the Add button's focus/clear logic, so layout/text changes break it and behavior can drift.
+- Impact: unhandled malformed messages, silent failures, stale UI, possible lost keystrokes in edge cases, and brittle submit wiring.
+- Plan: wrap parsing in try/catch with schema validation and logging; track connection status and auto-reconnect with backoff plus snapshot resync; guard `sendEvent` by `readyState` (queue or no-op with a status); separate remote value sync from local typing (track the last remote value or use an uncontrolled input with explicit sync) and reduce reliance on the backend `currentInputValue` side-channel; replace the parent scan with an explicit submit target (for example, the input declares its submit button id or a form `onSubmit`) and one shared submit handler.
+
+**P2-1. Security and operational limits** (`backend/index.js:4, 23-25, 41-51, 132-142`)
+
+- Finding: the WebSocket server binds all interfaces (`port: 3001` with no host), has no origin allowlist or authentication, no max payload/connection/rate limits, and no text length limit. It trusts client event ids/names and payloads; a non-string change payload can make `currentInputValue` non-string and `.trim()` throw (`backend/index.js:23-25, 42`). There is no heartbeat or graceful shutdown. The frontend hardcodes `ws://localhost:3001`, which would be mixed content/blocked under HTTPS.
+- Impact: if exposed beyond localhost, unauthorized clients can invoke handlers and modify state; resource exhaustion is possible; malformed payloads can crash handlers; deployment is friction-prone.
+- Plan: bind to `127.0.0.1` by default (configurable), add an origin allowlist and authentication if multi-user, validate string payloads and max lengths, set `maxPayload`/connection limits/rate limits, add heartbeat and SIGTERM handling, use `wss://`/HTTPS with an env-based WS URL in production, and serve the built frontend from the backend or a reverse proxy on one origin. Document the trust boundary for the local PoC.
+
+**P2-2. Scale/performance and UX polish** (`frontend/src/App.tsx:156-165, 167-296`; `frontend/src/index.less`; `frontend/index.html`)
+
+- Finding: every tree update re-renders the whole tree; `ServerNode` is not memoized; root computation and duplicate scans are O(n) per render/action; there is no virtualization. This is fine for a PoC but not for large lists. Long todo text can overflow without wrapping; `index.html` has no viewport meta; there is no responsive spacing; there are no hover/focus/disabled styles; the clear icon hit area is small.
+- Impact: jank/memory growth at scale, layout overflow on narrow screens, and weaker usability/accessibility.
+- Plan: memoize/segment rendering or move to a store with selective updates, virtualize the list for large n, maintain a Set/Map of todo texts for duplicate checks (or rely on the server), add `overflow-wrap: anywhere`/ellipsis, a viewport meta, responsive spacing, and consistent focus/hover/disabled styles. Measure before optimizing.
+
+**P2-3. Observability and tests** (all)
+
+- Finding: there are no tests; malformed frontend messages and unknown ids are silent; backend parse errors are logged but handler errors lack context; only `console.log` is used for connect/disconnect.
+- Impact: harder debugging and regression testing; silent failures.
+- Plan: add unit/integration tests (SDK batching, backend handlers, frontend reducer), structured logging with context, and surface/log unexpected messages; consider a health endpoint and connection metrics.
+
+### 5.2 What is already good
+
+- Clear separation of presentation (Less), structure/behavior (backend), and rendering (React), with semantic classes instead of inline styles.
+- Server-side duplicate validation for add/save; atomic batching of creates/updates/destroys so the client does not render intermediate trees; focus handling for Add/Edit; clean git history with four substantial commits; build passes.
+
+### 5.3 Recommended order
+
+1. P0-1 state/session plus reconnect/resync (biggest functional gap; decide PoC versus persistent/shared).
+2. P0-2 single source of truth for input value/duplicate/clear plus explicit empty-add/empty-edit feedback.
+3. P0-3 accessibility (clear button, labels, focus return) and P1-1 typecheck/test scripts.
+4. P1-2 SDK lifecycle/flush/protocol schema and P1-3 transport/input robustness.
+5. P2 performance/UX/security/config hardening as the app grows.
+
+Each item is independently testable. P0-1 and P0-2 change the data/behavior model, so they deserve their own commits and notes here. If the goal is only the assignment PoC, P0-1 can be documented as a known limitation instead of refactored.

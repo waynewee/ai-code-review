@@ -23,6 +23,10 @@
   font-size: 14px;
 }
 
+.todo-add-button:hover {
+  background: #4338ca;
+}
+
 .todo-input-row {
   display: flex;
   gap: 8px;
@@ -44,6 +48,8 @@
 
 .todo-label {
   flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .todo-edit-button,
@@ -54,6 +60,11 @@
   border: 1px solid #ccc;
   background: #fff;
   font-size: 12px;
+}
+
+.todo-edit-button:hover,
+.todo-delete-button:hover {
+  background: #f3f4f6;
 }
 
 .todo-item {
@@ -84,6 +95,39 @@
   font-size: 12px;
 }
 
+.todo-save-button:hover {
+  background: #4338ca;
+}
+
+.todo-input:focus-visible,
+.todo-edit-input:focus-visible,
+.todo-add-button:focus-visible,
+.todo-edit-button:focus-visible,
+.todo-delete-button:focus-visible,
+.todo-save-button:focus-visible {
+  outline: 2px solid #4f46e5;
+  outline-offset: 1px;
+}
+
+.connection-status {
+  box-sizing: border-box;
+  max-width: 420px;
+  margin: 24px auto 0;
+  padding: 10px 16px;
+  border-radius: 4px;
+  font-size: 14px;
+}
+
+.connection-status--connecting {
+  background: #eff6ff;
+  color: #1e40af;
+}
+
+.connection-status--disconnected {
+  background: #fee2e2;
+  color: #991b1b;
+}
+
 .input-with-clear {
   position: relative;
   display: flex;
@@ -101,10 +145,29 @@
 .input-clear-icon {
   position: absolute;
   top: 50%;
-  right: 8px;
+  right: 4px;
   transform: translateY(-50%);
-  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
   color: #8c8c8c;
   font-size: 14px;
   line-height: 1;
+  cursor: pointer;
+}
+
+.input-clear-icon:hover {
+  background: #f3f4f6;
+  color: #262626;
+}
+
+.input-clear-icon:focus-visible {
+  outline: 2px solid #4f46e5;
+  outline-offset: 1px;
 }

@@ -1,5 +1,7 @@
 const { randomUUID } = require("crypto");
 
+const PROTOCOL_VERSION = 1;
+
 class Component {
   constructor(sdk) {
     this.id = randomUUID();
@@ -8,6 +10,7 @@ class Component {
     this._eventHandlers = {};
     this._children = [];
     this._created = false;
+    this._destroyed = false;
     this._updatePending = null;
     sdk._register(this);
   }
@@ -29,15 +32,24 @@ class Component {
   // Registers an event handler server-side. Tells the client to emit this event via WS.
   // Must be called before the component is flushed (create-time only).
   on(event, handler) {
+    if (this._destroyed) return this;
     this._eventHandlers[event] = handler;
     return this;
   }
 
-  // Sets or replaces children. If the component is already created, defers the
-  // children update message until after any pending creates have been flushed,
-  // ensuring child IDs are known on the client before the parent references them.
+  // Sets or replaces children. Removed children are destroyed so they cannot be
+  // orphaned in the registry or left enabled on the client. This also applies
+  // before creation, so a pending parent does not send removed children.
   children(...components) {
+    const previous = this._created ? this._children : this._pendingChildren || [];
+    this._pendingChildren = components;
     this._children = components;
+
+    const keep = new Set(components.map((c) => c.id));
+    for (const oldChild of previous) {
+      if (!keep.has(oldChild.id) && !oldChild._destroyed) oldChild.destroy();
+    }
+
     if (this._created) {
       this.sdk._scheduleCallback(() => {
         this.sdk._send({
@@ -52,7 +64,7 @@ class Component {
 
   // Enters update mode. Subsequent prop calls are buffered until .flush().
   update() {
-    this._updatePending = {};
+    if (this._updatePending === null) this._updatePending = {};
     return this;
   }
 
@@ -67,11 +79,13 @@ class Component {
   }
 
   _sendCreate() {
+    if (this._destroyed || this._created) return;
     this._created = true;
     this.sdk._send({
       type: "create",
       id: this.id,
       kind: this.constructor.name,
+      nodeType: this.type,
       props: { ...this._props },
       events: Object.keys(this._eventHandlers),
       children: this._children.map((c) => c.id),
@@ -84,30 +98,61 @@ class Component {
   }
 
   destroy() {
+    if (this._destroyed) return this;
+    this._destroyed = true;
+
+    // Destroy children first so removing a container does not leave orphans.
+    for (const child of this._children) {
+      if (!child._destroyed) child.destroy();
+    }
+
     this.sdk._registry.delete(this.id);
-    // Schedule the destroy into the batch so it is always sent atomically
-    // alongside any creates/children updates triggered in the same event cycle.
-    this.sdk._scheduleCallback(() => {
-      this.sdk._send({ type: "destroy", id: this.id });
-    });
+    this.sdk._pendingCreates = this.sdk._pendingCreates.filter((c) => c !== this);
+
+    if (this._created) {
+      this.sdk._scheduleCallback(() => {
+        this.sdk._send({ type: "destroy", id: this.id });
+      });
+    }
+    return this;
   }
 }
 
 class Button extends Component {
+  get type() {
+    return "Button";
+  }
+
   text(val) {
     return this._setProp("text", val);
+  }
+
+  autoFocus(val) {
+    return this._setProp("autoFocus", val);
   }
 }
 
 class Text extends Component {
+  get type() {
+    return "Text";
+  }
+
   text(val) {
     return this._setProp("text", val);
   }
 }
 
-class Container extends Component {}
+class Container extends Component {
+  get type() {
+    return "Container";
+  }
+}
 
 class Input extends Component {
+  get type() {
+    return "Input";
+  }
+
   placeholder(val) {
     return this._setProp("placeholder", val);
   }
@@ -118,6 +163,14 @@ class Input extends Component {
 
   autoFocus(val) {
     return this._setProp("autoFocus", val);
+  }
+
+  label(val) {
+    return this._setProp("label", val);
+  }
+
+  submitId(val) {
+    return this._setProp("submitId", val);
   }
 }
 
@@ -133,11 +186,19 @@ class SDK {
       try {
         const msg = JSON.parse(rawData);
         if (msg.type === "event") {
+          if (msg.version !== undefined && msg.version !== PROTOCOL_VERSION) {
+            console.warn(`Ignoring event with protocol version ${msg.version}`);
+            return;
+          }
+          if (typeof msg.id !== "string" || typeof msg.event !== "string") {
+            console.warn("Ignoring malformed event message:", rawData);
+            return;
+          }
           const component = this._registry.get(msg.id);
-          if (component) component._dispatch(msg.event, msg.payload ?? null);
+          if (component && !component._destroyed) component._dispatch(msg.event, msg.payload ?? null);
         }
       } catch (err) {
-        console.error("Failed to parse client message:", err);
+        console.error("Failed to parse client message:", err.message);
       }
     });
   }
@@ -164,52 +225,57 @@ class SDK {
 
   _flush() {
     this._flushScheduled = false;
-    this._batchBuffer = [];
+    const batch = [];
+    this._batchBuffer = batch;
 
-    // Topological sort (post-order DFS) so children are created before parents.
-    const pending = this._pendingCreates.splice(0);
-    const pendingSet = new Set(pending);
-    const visited = new Set();
-    const sorted = [];
+    try {
+      // Topological sort (post-order DFS) so children are created before parents.
+      const pending = this._pendingCreates.splice(0).filter((c) => !c._destroyed);
+      const pendingSet = new Set(pending);
+      const visited = new Set();
+      const sorted = [];
 
-    const visit = (c) => {
-      if (visited.has(c.id)) return;
-      visited.add(c.id);
-      for (const child of c._children) {
-        if (pendingSet.has(child)) visit(child);
-      }
-      sorted.push(c);
-    };
+      const visit = (c) => {
+        if (visited.has(c.id) || c._destroyed) return;
+        visited.add(c.id);
+        for (const child of c._children) {
+          if (pendingSet.has(child) && !child._destroyed) visit(child);
+        }
+        sorted.push(c);
+      };
 
-    for (const c of pending) visit(c);
-    for (const c of sorted) c._sendCreate();
+      for (const c of pending) visit(c);
+      for (const c of sorted) c._sendCreate();
 
-    // Run deferred callbacks (e.g. dynamic children updates on already-created components).
-    const callbacks = this._pendingCallbacks.splice(0);
-    for (const cb of callbacks) cb();
-
-    // Emit all messages from this flush as a single atomic batch so the client
-    // never renders intermediate states (e.g. newly created nodes with no parent).
-    const batch = this._batchBuffer;
-    this._batchBuffer = null;
-    if (batch.length === 1) {
-      this.ws.send(JSON.stringify(batch[0]));
-    } else if (batch.length > 1) {
-      this.ws.send(JSON.stringify({ type: "batch", messages: batch }));
+      // Run deferred callbacks (e.g. dynamic children updates on already-created components).
+      const callbacks = this._pendingCallbacks.splice(0);
+      for (const cb of callbacks) cb();
+    } catch (err) {
+      console.error("Failed to flush SDK updates:", err.message);
+    } finally {
+      this._batchBuffer = null;
     }
+
+    if (batch.length === 1) this._send(batch[0]);
+    else if (batch.length > 1) this._send({ type: "batch", messages: batch });
   }
 
   _send(msg) {
     if (this.ws.readyState !== 1 /* OPEN */) return;
+    const payload = { ...msg, version: PROTOCOL_VERSION };
     // If we're inside a flush, buffer the message into the batch.
     if (this._batchBuffer !== null) {
-      this._batchBuffer.push(msg);
+      this._batchBuffer.push(payload);
       return;
     }
-    this.ws.send(JSON.stringify(msg));
+    this.ws.send(JSON.stringify(payload));
   }
 
   notify(content) {
+    if (typeof content !== "string") {
+      console.warn("notify expects a string");
+      return this;
+    }
     this._send({ type: "notification", content });
     return this;
   }
@@ -231,4 +297,4 @@ class SDK {
   }
 }
 
-module.exports = { SDK };
+module.exports = { SDK, PROTOCOL_VERSION, Component, Button, Text, Container, Input };
