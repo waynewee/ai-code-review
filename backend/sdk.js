@@ -2,6 +2,21 @@ const { randomUUID } = require("crypto");
 
 const PROTOCOL_VERSION = 1;
 
+function orderChanged(previousIds, nextIds) {
+  if (previousIds.length !== nextIds.length) return true;
+  for (let i = 0; i < nextIds.length; i += 1) {
+    if (previousIds[i] !== nextIds[i]) return true;
+  }
+  return false;
+}
+
+// Per-component event contract. Anything outside this map is rejected so a
+// malformed or unexpected client event cannot reach business logic.
+const EVENT_CONTRACTS = {
+  Button: { click: (payload) => payload === null },
+  Input: { change: (payload) => typeof payload === "string" },
+};
+
 class Component {
   constructor(sdk) {
     this.id = randomUUID();
@@ -40,23 +55,24 @@ class Component {
   // Sets or replaces children. Removed children are destroyed so they cannot be
   // orphaned in the registry or left enabled on the client. This also applies
   // before creation, so a pending parent does not send removed children.
+  // Children that stay in the list are reused, and a children message is only
+  // sent when the resulting order actually changes.
   children(...components) {
     const previous = this._created ? this._children : this._pendingChildren || [];
+    const previousIds = previous.map((c) => c.id);
+    const nextIds = components.map((c) => c.id);
+
     this._pendingChildren = components;
     this._children = components;
 
-    const keep = new Set(components.map((c) => c.id));
+    const keep = new Set(nextIds);
     for (const oldChild of previous) {
       if (!keep.has(oldChild.id) && !oldChild._destroyed) oldChild.destroy();
     }
 
-    if (this._created) {
+    if (this._created && orderChanged(previousIds, nextIds)) {
       this.sdk._scheduleCallback(() => {
-        this.sdk._send({
-          type: "children",
-          id: this.id,
-          children: components.map((c) => c.id),
-        });
+        this.sdk._send({ type: "children", id: this.id, children: nextIds });
       });
     }
     return this;
@@ -94,7 +110,18 @@ class Component {
 
   _dispatch(event, payload) {
     const handler = this._eventHandlers[event];
-    if (handler) handler(payload);
+    if (!handler) return;
+
+    const contract = EVENT_CONTRACTS[this.constructor.name];
+    if (!contract || !contract[event]) {
+      console.warn(`Ignoring unknown event "${event}" for ${this.constructor.name}`);
+      return;
+    }
+    if (!contract[event](payload)) {
+      console.warn(`Ignoring invalid payload for "${event}" on ${this.constructor.name}`);
+      return;
+    }
+    handler(payload);
   }
 
   destroy() {
@@ -107,7 +134,7 @@ class Component {
     }
 
     this.sdk._registry.delete(this.id);
-    this.sdk._pendingCreates = this.sdk._pendingCreates.filter((c) => c !== this);
+    this.sdk._pendingCreates.delete(this);
 
     if (this._created) {
       this.sdk._scheduleCallback(() => {
@@ -129,6 +156,10 @@ class Button extends Component {
 
   autoFocus(val) {
     return this._setProp("autoFocus", val);
+  }
+
+  role(val) {
+    return this._setProp("role", val);
   }
 }
 
@@ -172,13 +203,21 @@ class Input extends Component {
   submitId(val) {
     return this._setProp("submitId", val);
   }
+
+  role(val) {
+    return this._setProp("role", val);
+  }
+
+  maxLength(val) {
+    return this._setProp("maxLength", val);
+  }
 }
 
 class SDK {
   constructor(ws) {
     this.ws = ws;
     this._registry = new Map();
-    this._pendingCreates = [];
+    this._pendingCreates = new Set();
     this._pendingCallbacks = [];
     this._flushScheduled = false;
 
@@ -205,7 +244,7 @@ class SDK {
 
   _register(component) {
     this._registry.set(component.id, component);
-    this._pendingCreates.push(component);
+    this._pendingCreates.add(component);
     this._scheduleFlush();
   }
 
@@ -230,7 +269,8 @@ class SDK {
 
     try {
       // Topological sort (post-order DFS) so children are created before parents.
-      const pending = this._pendingCreates.splice(0).filter((c) => !c._destroyed);
+      const pending = [...this._pendingCreates].filter((c) => !c._destroyed);
+      this._pendingCreates.clear();
       const pendingSet = new Set(pending);
       const visited = new Set();
       const sorted = [];
@@ -249,11 +289,21 @@ class SDK {
 
       // Run deferred callbacks (e.g. dynamic children updates on already-created components).
       const callbacks = this._pendingCallbacks.splice(0);
-      for (const cb of callbacks) cb();
+      for (const cb of callbacks) {
+        try {
+          cb();
+        } catch (err) {
+          console.error("Failed to run deferred SDK callback:", err.message);
+        }
+      }
     } catch (err) {
       console.error("Failed to flush SDK updates:", err.message);
     } finally {
       this._batchBuffer = null;
+      // A callback that scheduled another flush must not be swallowed by this one.
+      if (this._pendingCallbacks.length > 0 || this._pendingCreates.size > 0) {
+        this._scheduleFlush();
+      }
     }
 
     if (batch.length === 1) this._send(batch[0]);

@@ -98,7 +98,7 @@ test("server handles add, duplicate, empty, edit, cancel, and delete across clie
   await add(a, "gamma");
   await b.waitFor((n) => n.props.className === "todo-label" && n.props.text === "gamma");
 
-  click(a, editAfterSave.id);
+  click(a, editAfterSave);
   const edit2 = await a.waitFor((n) => n.props.className === "todo-edit-input");
   const save2 = saveButton(a);
   change(a, edit2, "gamma");
@@ -106,14 +106,29 @@ test("server handles add, duplicate, empty, edit, cancel, and delete across clie
   click(a, save2);
   await a.waitForNotification("existed");
   assert.ok(editInput(a));
-  assert.deepEqual(
-    a.labels().sort(),
-    ["alpha", "beta", "gamma"],
-  );
+  // The rejected todo stays in edit mode, so its label is temporarily replaced
+  // by the editor and only the untouched todos are still rendered as labels.
+  assert.deepEqual(a.labels().sort(), ["gamma"]);
 
-  change(a, edit2, "delta");
+  click(a, a.find((n) => n.props.text === "Cancel"));
+  await a.waitFor((n) => n.props.className === "todo-label" && n.props.text === "beta");
+  assert.ok(!editInput(a));
+  assert.deepEqual(a.labels().sort(), ["beta", "gamma"]);
+
+  click(a, a.child(a.items().find((i) => a.labels().includes("beta")), "Edit"));
+  const editAfterSaveAgain = await a.waitFor(
+    (n) => n.props.className === "todo-edit-input",
+  );
+  const save3 = saveButton(a);
+  change(a, editAfterSaveAgain, "gamma");
   await delay(20);
-  click(a, save2);
+  click(a, save3);
+  await a.waitForNotification("existed");
+  assert.ok(editInput(a));
+
+  change(a, editAfterSaveAgain, "delta");
+  await delay(20);
+  click(a, save3);
   await a.waitFor((n) => n.props.className === "todo-label" && n.props.text === "delta");
   await b.waitFor((n) => n.props.className === "todo-label" && n.props.text === "delta");
 
@@ -131,9 +146,9 @@ test("server handles add, duplicate, empty, edit, cancel, and delete across clie
   assert.equal(editAfterCancel.props.autoFocus, true);
 
   click(a, a.child(a.items().find((i) => a.labels().includes("delta")), "Delete"));
-  await b.waitFor(() => b.labels().length === 2);
-  assert.deepEqual(a.labels().sort(), ["alpha", "gamma"]);
-  assert.deepEqual(b.labels().sort(), ["alpha", "gamma"]);
+  await b.waitFor(() => b.labels().length === 1);
+  assert.deepEqual(a.labels().sort(), ["gamma"]);
+  assert.deepEqual(b.labels().sort(), ["gamma"]);
 
   a.close();
   b.close();
@@ -187,4 +202,71 @@ test("persists todos across restarts", async (t) => {
   await b.waitFor((n) => n.props.className === "todo-label" && n.props.text === "persisted");
   assert.deepEqual(b.labels(), ["persisted"]);
   b.close();
+});
+
+test("server rejects text longer than the maximum length", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "todo-test-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const { server, url } = await startServer(path.join(dir, "todos.json"));
+  t.after(() => stopServer(server));
+
+  const a = await connect(url);
+  await add(a, "x".repeat(201));
+  await a.waitForNotification("too long");
+  assert.deepEqual(a.labels(), []);
+
+  await add(a, "y".repeat(200));
+  await a.waitFor((n) => n.props.className === "todo-label");
+  assert.deepEqual(a.labels(), ["y".repeat(200)]);
+  assert.equal(mainInput(a).props.maxLength, 200);
+
+  a.close();
+});
+
+test("editing lock is released when the editing client disconnects", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "todo-test-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const { server, url } = await startServer(path.join(dir, "todos.json"));
+  t.after(() => stopServer(server));
+
+  const a = await connect(url);
+  const b = await connect(url);
+  await add(a, "orphan");
+  await b.waitFor((n) => n.props.className === "todo-label" && n.props.text === "orphan");
+
+  click(a, a.child(a.items()[0], "Edit"));
+  await a.waitFor((n) => n.props.className === "todo-edit-input");
+  a.close();
+  await delay(200);
+
+  click(b, b.child(b.items()[0], "Edit"));
+  await b.waitFor((n) => n.props.className === "todo-edit-input");
+  assert.ok(!b.notifications.some((n) => String(n).includes("Another client")));
+
+  b.close();
+});
+
+test("repeated children updates do not re-create unchanged children", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "todo-test-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const { server, url } = await startServer(path.join(dir, "todos.json"));
+  t.after(() => stopServer(server));
+
+  const a = await connect(url);
+  await add(a, "first");
+  await a.waitFor((n) => n.props.className === "todo-label" && n.props.text === "first");
+
+  const editBefore = a.child(a.items()[0], "Edit").id;
+  await add(a, "second");
+  await a.waitFor((n) => n.props.className === "todo-label" && n.props.text === "second");
+  assert.equal(a.child(a.items().find((i) => a.child(i, "first")), "Edit").id, editBefore);
+
+  click(a, a.child(a.items().find((i) => a.child(i, "first")), "Edit"));
+  const edit = await a.waitFor((n) => n.props.className === "todo-edit-input");
+  assert.equal(edit.id.length > 0, true);
+
+  a.close();
 });

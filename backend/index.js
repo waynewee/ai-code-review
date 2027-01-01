@@ -9,6 +9,9 @@ const DUPLICATE_EXIST_MESSAGE =
 const EMPTY_ADD_MESSAGE = "Please enter a task";
 const EMPTY_SAVE_MESSAGE = "Task text cannot be empty";
 const EDIT_IN_USE_MESSAGE = "Another client is editing this task";
+const TOO_LONG_MESSAGE = "Task text is too long (max 200 characters)";
+const MAX_TEXT_LENGTH = 200;
+const PERSIST_DEBOUNCE_MS = 100;
 
 function loadTodos(dataFile) {
   try {
@@ -29,9 +32,40 @@ function persistTodos(todos, dataFile) {
   try {
     fs.writeFileSync(tmp, JSON.stringify(todos, null, 2));
     fs.renameSync(tmp, dataFile);
+    return true;
   } catch (err) {
-    console.error("Failed to save todos:", err.message);
+    // A missing data directory means the process is shutting down while a
+    // debounced write was still pending; nothing to persist and nothing to fix.
+    if (err.code !== "ENOENT") console.error("Failed to save todos:", err.message);
+    try {
+      fs.unlinkSync(tmp);
+    } catch {
+      // Nothing left to clean up.
+    }
+    return false;
   }
+}
+
+// Coalesces bursts of mutations into a single write so typing or rapid clicks do
+// not serialize and write the whole list on every event.
+function createDebouncedPersister(todos, dataFile, delay) {
+  let timer = null;
+  const flush = () => {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    persistTodos(todos, dataFile);
+  };
+  const schedule = () => {
+    if (timer !== null) return;
+    timer = setTimeout(() => {
+      timer = null;
+      persistTodos(todos, dataFile);
+    }, delay);
+    if (typeof timer.unref === "function") timer.unref();
+  };
+  return { schedule, flush };
 }
 
 function createTodoServer({
@@ -41,6 +75,11 @@ function createTodoServer({
 } = {}) {
   const todos = loadTodos(dataFile);
   const clients = new Set();
+  const persister = createDebouncedPersister(todos, dataFile, PERSIST_DEBOUNCE_MS);
+
+  // Single source of truth for the edit lock: todoId -> the client holding it.
+  // Replaces the previous O(clients x todos) scan and is released on disconnect.
+  const editingBy = new Map();
 
   const wss = new WebSocketServer({ port, host });
   wss.on("error", (err) => console.error("WebSocket server error:", err.message));
@@ -48,6 +87,23 @@ function createTodoServer({
     const addr = wss.address();
     console.log(`WebSocket server running on ws://${addr.address}:${addr.port}`);
   });
+
+  function lockEdit(client, todoId) {
+    const holder = editingBy.get(todoId);
+    if (holder && holder !== client) return false;
+    editingBy.set(todoId, client);
+    return true;
+  }
+
+  function unlockEdit(client, todoId) {
+    if (editingBy.get(todoId) === client) editingBy.delete(todoId);
+  }
+
+  function releaseClientLocks(client) {
+    for (const [todoId, holder] of editingBy) {
+      if (holder === client) editingBy.delete(todoId);
+    }
+  }
 
   function createTodoView(client, todo) {
     const { sdk } = client;
@@ -68,6 +124,7 @@ function createTodoServer({
     client.views.set(todo.id, {
       id: todo.id,
       text: todo.text,
+      mode: "view",
       container,
       label,
       editBtn,
@@ -79,17 +136,15 @@ function createTodoServer({
     client.todoList.children(...todos.map((todo) => client.views.get(todo.id).container));
   }
 
-  function hasOtherEditor(client, todoId) {
-    for (const c of clients) {
-      if (c !== client && c.views.get(todoId)?.editInput) return true;
-    }
-    return false;
-  }
-
   function handleAdd(client) {
     const text = client.currentInputValue.trim();
     if (!text) {
       client.sdk.notify(EMPTY_ADD_MESSAGE);
+      return;
+    }
+
+    if (text.length > MAX_TEXT_LENGTH) {
+      client.sdk.notify(TOO_LONG_MESSAGE);
       return;
     }
 
@@ -100,7 +155,7 @@ function createTodoServer({
 
     const todo = { id: randomUUID(), text };
     todos.push(todo);
-    persistTodos(todos, dataFile);
+    persister.schedule();
 
     for (const c of clients) {
       createTodoView(c, todo);
@@ -113,9 +168,9 @@ function createTodoServer({
 
   function handleEdit(client, todo) {
     const view = client.views.get(todo.id);
-    if (!view || view.editInput) return;
+    if (!view || view.mode === "edit") return;
 
-    if (hasOtherEditor(client, todo.id)) {
+    if (!lockEdit(client, todo.id)) {
       client.sdk.notify(EDIT_IN_USE_MESSAGE);
       return;
     }
@@ -127,15 +182,19 @@ function createTodoServer({
       .value(todo.text)
       .autoFocus(true)
       .label("Edit task")
-      .className("todo-edit-input");
+      .className("todo-edit-input")
+      .role("edit-input")
+      .maxLength(MAX_TEXT_LENGTH);
     const saveBtn = client.sdk
       .button()
       .text("Save")
-      .className("todo-save-button");
+      .className("todo-save-button")
+      .role("submit");
     const cancelBtn = client.sdk
       .button()
       .text("Cancel")
-      .className("todo-edit-button");
+      .className("todo-edit-button")
+      .role("cancel");
 
     editInput.submitId(saveBtn.id);
     editInput.on("change", (value) => {
@@ -150,6 +209,7 @@ function createTodoServer({
 
     // Replacing the children destroys the old label/edit button automatically.
     view.container.children(editInput, saveBtn, cancelBtn, view.deleteBtn);
+    view.mode = "edit";
     view.editInput = editInput;
     view.saveBtn = saveBtn;
     view.cancelBtn = cancelBtn;
@@ -166,6 +226,11 @@ function createTodoServer({
       return;
     }
 
+    if (newText.length > MAX_TEXT_LENGTH) {
+      client.sdk.notify(TOO_LONG_MESSAGE);
+      return;
+    }
+
     if (
       newText !== todo.text &&
       todos.some((item) => item.id !== todo.id && item.text === newText)
@@ -174,14 +239,10 @@ function createTodoServer({
       return;
     }
 
-    if (hasOtherEditor(client, todo.id)) {
-      client.sdk.notify(EDIT_IN_USE_MESSAGE);
-      return;
-    }
-
     todo.text = newText;
     view.text = newText;
-    persistTodos(todos, dataFile);
+    unlockEdit(client, todo.id);
+    persister.schedule();
 
     const label = client.sdk.text().text(newText).className("todo-label");
     const editBtn = client.sdk
@@ -193,6 +254,7 @@ function createTodoServer({
 
     // Replacing the children destroys the edit nodes automatically.
     view.container.children(label, editBtn, view.deleteBtn);
+    view.mode = "view";
     view.label = label;
     view.editBtn = editBtn;
     delete view.editInput;
@@ -204,7 +266,7 @@ function createTodoServer({
       if (c === client) continue;
       const other = c.views.get(todo.id);
       if (!other) continue;
-      if (other.editInput) {
+      if (other.mode === "edit") {
         c.sdk.notify(EDIT_IN_USE_MESSAGE);
         continue;
       }
@@ -217,6 +279,8 @@ function createTodoServer({
     const view = client.views.get(todo.id);
     if (!view || view.editInput !== editInput) return;
 
+    unlockEdit(client, todo.id);
+
     const label = client.sdk.text().text(todo.text).className("todo-label");
     const editBtn = client.sdk
       .button()
@@ -226,6 +290,7 @@ function createTodoServer({
       .on("click", () => handleEdit(client, todo));
 
     view.container.children(label, editBtn, view.deleteBtn);
+    view.mode = "view";
     view.label = label;
     view.editBtn = editBtn;
     delete view.editInput;
@@ -238,7 +303,8 @@ function createTodoServer({
     const idx = todos.indexOf(todo);
     if (idx === -1) return;
     todos.splice(idx, 1);
-    persistTodos(todos, dataFile);
+    editingBy.delete(todo.id);
+    persister.schedule();
 
     for (const c of clients) {
       syncTodoList(c);
@@ -254,11 +320,14 @@ function createTodoServer({
       .input()
       .placeholder("What needs to be done?")
       .label("New task")
-      .className("todo-input");
+      .className("todo-input")
+      .role("main-input")
+      .maxLength(MAX_TEXT_LENGTH);
     const addButton = sdk
       .button()
       .text("Add")
-      .className("todo-add-button");
+      .className("todo-add-button")
+      .role("submit");
     const inputRow = sdk.container().className("todo-input-row");
     const todoList = sdk.container().className("todo-list");
     const app = sdk.container().className("todo-app");
@@ -287,6 +356,7 @@ function createTodoServer({
     clients.add(client);
     ws.on("close", () => {
       clients.delete(client);
+      releaseClientLocks(client);
       console.log("Client disconnected");
     });
   }
@@ -300,7 +370,9 @@ function createTodoServer({
     wss,
     todos,
     clients,
+    persistNow: () => persister.flush(),
     close: (cb) => {
+      persister.flush();
       for (const client of clients) client.ws.close();
       wss.close(cb);
     },

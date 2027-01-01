@@ -61,7 +61,9 @@ function createClient(url) {
     });
 
   const send = (id, event, payload) => {
-    if (typeof id !== "string") console.log("BAD SEND", { id, event, payload });
+    if (typeof id !== "string") {
+      throw new TypeError(`send requires an id string, got ${typeof id} for "${event}"`);
+    }
     return ws.send(
       JSON.stringify({ type: "event", id, event, payload: payload ?? null, version: 1 }),
     );

@@ -163,7 +163,7 @@ Behavior:
 - The main input is focused immediately on click rather than after the server responds; if a future change remounts the input, focus would need re-application.
 - `autoFocus` only fires when the edit input mounts; the current edit flow destroys and recreates the input each time, so this is sufficient, but reusing a persistent input would need an explicit focus effect.
 
-## 5. Full Project Review: Findings and Recommended Improvements
+## 5. Full Project Review: Findings, Fixes, and Remaining Recommendations
 
 Scope: `backend/index.js`, `backend/sdk.js`, `frontend/src/App.tsx`, `frontend/src/index.less`, `frontend/index.html`, `frontend/tsconfig.json`, both `package.json` files, and the build/test setup. `yarn build` passes and the todo flow works; `tsc --noEmit --skipLibCheck` passes; there is no test or lint script. The working tree is clean with four substantial commits.
 

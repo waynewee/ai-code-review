@@ -35,9 +35,10 @@ type ServerMessage = {
   content?: unknown;
 };
 
-type ConnectionStatus = "connecting" | "connected" | "disconnected";
+type ConnectionStatus = "connecting" | "connected" | "disconnected" | "failed";
 
 type InputHandle = {
+  id: string;
   focus: () => void;
   handleClear: () => void;
   getValue: () => string;
@@ -81,7 +82,19 @@ function applyMessage(prev: TreeState, msg: ServerMessage): TreeState {
         next.set(m.id, { ...existing, children: m.children });
       }
     } else if (m.type === "destroy") {
-      if (typeof m.id === "string") next.delete(m.id);
+      if (typeof m.id === "string") {
+        // Destroy descendants too so a removed subtree cannot leave orphan nodes
+        // behind in the map.
+        const stack = [m.id];
+        while (stack.length > 0) {
+          const current = stack.pop() as string;
+          const target = next.get(current);
+          if (target) {
+            stack.push(...target.children);
+            next.delete(current);
+          }
+        }
+      }
     }
   };
 
@@ -104,6 +117,7 @@ function useServerUI() {
   const reconnectTimerRef = useRef<number | null>(null);
   const reconnectAttemptRef = useRef(0);
   const disposedRef = useRef(false);
+  const failedRef = useRef(false);
   const messageApiRef = useRef(messageApi);
   useEffect(() => {
     messageApiRef.current = messageApi;
@@ -140,11 +154,15 @@ function useServerUI() {
       }
 
       if (msg.version !== undefined && msg.version !== PROTOCOL_VERSION) {
+        // A protocol mismatch cannot be fixed by reconnecting, so stop for good
+        // instead of hammering the server every few seconds.
+        failedRef.current = true;
         messageApiRef.current.open({
           type: "error",
           content: "Protocol version mismatch. Please reload the page.",
         });
-        setStatus("disconnected");
+        setStatus("failed");
+        wsRef.current?.close();
         return;
       }
 
@@ -175,8 +193,11 @@ function useServerUI() {
 
       ws.onclose = () => {
         wsRef.current = null;
+        if (failedRef.current || disposedRef.current) {
+          setStatus("failed");
+          return;
+        }
         setStatus("disconnected");
-        if (disposedRef.current) return;
         const attempt = reconnectAttemptRef.current;
         reconnectAttemptRef.current += 1;
         const delay = Math.min(30000, 500 * 2 ** attempt) + Math.random() * 250;
@@ -224,11 +245,12 @@ const InputNode = forwardRef<InputHandle | null, InputNodeProps>(
     useImperativeHandle(
       ref,
       () => ({
+        id: node.id,
         handleClear,
         getValue: () => inputElementRef.current?.value ?? "",
         focus: () => inputElementRef.current?.focus(),
       }),
-      [],
+      [node.id],
     );
 
     return (
@@ -240,6 +262,7 @@ const InputNode = forwardRef<InputHandle | null, InputNodeProps>(
           aria-label={node.props.label as string | undefined}
           value={localValue}
           autoFocus={node.props.autoFocus === true}
+          maxLength={node.props.maxLength as number | undefined}
           onChange={(e) => {
             setLocalValue(e.target.value);
             if (node.events.includes("change")) {
@@ -310,7 +333,7 @@ function ServerNode({
         inputRef.current?.handleClear();
       }
     }
-  }, [kind, id, props.text, sendEvent, inputRef]);
+  }, [kind, id, nodes, sendEvent, inputRef]);
 
   const setButtonRef = useCallback(
     (el: HTMLButtonElement | null) => {
@@ -336,7 +359,7 @@ function ServerNode({
   ));
 
   if (kind === "Input") {
-    const ref = props.className === "todo-input" ? inputRef : undefined;
+    const ref = props.role === "main-input" ? inputRef : undefined;
     const submitId = props.submitId as string | undefined;
     const onEnter = () => {
       const action = submitId ? buttonActions.current.get(submitId) : undefined;
@@ -398,7 +421,11 @@ export default function App() {
       {contextHolder}
       {status !== "connected" && (
         <div className={`connection-status connection-status--${status}`}>
-          {status === "connecting" ? "Connecting..." : "Reconnecting..."}
+          {status === "connecting"
+            ? "Connecting..."
+            : status === "failed"
+              ? "Connection failed. Please reload the page."
+              : "Reconnecting..."}
         </div>
       )}
       {status === "connected" && nodes.size === 0 ? (
