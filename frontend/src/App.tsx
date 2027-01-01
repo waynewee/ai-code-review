@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { message } from "antd";
+import { CloseCircleOutlined } from "@ant-design/icons";
 
 type NodeData = {
   id: string;
@@ -13,6 +15,7 @@ type TreeState = Map<string, NodeData>;
 function useServerUI() {
   const [nodes, setNodes] = useState<TreeState>(new Map());
   const wsRef = useRef<WebSocket | null>(null);
+  const [messageApi, contextHolder] = message.useMessage();
 
   const sendEvent = useCallback(
     (id: string, event: string, payload?: unknown) => {
@@ -29,6 +32,10 @@ function useServerUI() {
 
     ws.onmessage = (e) => {
       const msg = JSON.parse(e.data);
+      if (msg.type === "notification") {
+        messageApi.open({ type: "error", content: msg.content });
+        return;
+      }
       setNodes((prev) => {
         const next = new Map(prev);
         const apply = (m: typeof msg) => {
@@ -56,7 +63,7 @@ function useServerUI() {
     return () => ws.close();
   }, []);
 
-  return { nodes, sendEvent };
+  return { nodes, sendEvent, contextHolder };
 }
 
 // Input needs local state so typing is instant, but syncs when server pushes a value update.
@@ -73,18 +80,34 @@ function InputNode({
     setLocalValue((node.props.value as string) ?? "");
   }, [node.props.value]);
 
+  const handleClear = () => {
+    setLocalValue("");
+    if (node.events.includes("change")) {
+      sendEvent(node.id, "change", "");
+    }
+  };
+
   return (
-    <input
-      className={node.props.className as string}
-      placeholder={node.props.placeholder as string}
-      value={localValue}
-      onChange={(e) => {
-        setLocalValue(e.target.value);
-        if (node.events.includes("change")) {
-          sendEvent(node.id, "change", e.target.value);
-        }
-      }}
-    />
+    <div className="input-with-clear">
+      <input
+        className={node.props.className as string}
+        placeholder={node.props.placeholder as string}
+        value={localValue}
+        onChange={(e) => {
+          setLocalValue(e.target.value);
+          if (node.events.includes("change")) {
+            sendEvent(node.id, "change", e.target.value);
+          }
+        }}
+      />
+      {localValue && (
+        <CloseCircleOutlined
+          className="input-clear-icon"
+          onClick={handleClear}
+          aria-label="Clear input"
+        />
+      )}
+    </div>
   );
 }
 
@@ -141,7 +164,7 @@ function ServerNode({
 }
 
 export default function App() {
-  const { nodes, sendEvent } = useServerUI();
+  const { nodes, sendEvent, contextHolder } = useServerUI();
 
   // Roots are nodes not referenced as a child of any other node.
   const childIds = new Set<string>();
@@ -150,13 +173,16 @@ export default function App() {
   }
   const roots = [...nodes.keys()].filter((id) => !childIds.has(id));
 
-  if (nodes.size === 0) return <p>Waiting for server...</p>;
-
   return (
     <>
-      {roots.map((id) => (
-        <ServerNode key={id} id={id} nodes={nodes} sendEvent={sendEvent} />
-      ))}
+      {contextHolder}
+      {nodes.size === 0 ? (
+        <p>Waiting for server...</p>
+      ) : (
+        roots.map((id) => (
+          <ServerNode key={id} id={id} nodes={nodes} sendEvent={sendEvent} />
+        ))
+      )}
     </>
   );
 }

@@ -1,6 +1,6 @@
 # Important Code Qualities
 
-## Change Summary: Styles Moved from the Backend to a Less Stylesheet
+## 1. Change Summary: Styles Moved from the Backend to a Less Stylesheet
 
 The todo app previously defined all styling as inline style objects in the backend. Those objects were sent to the frontend through the SDK and applied as React `style` props. This change extracts the values into a Less stylesheet, replaces the inline styles with class names, and updates the SDK and frontend to use `className`.
 
@@ -15,7 +15,7 @@ Files changed:
 
 Classes used: `todo-title`, `todo-input`, `todo-add-button`, `todo-input-row`, `todo-list`, `todo-app`, `todo-label`, `todo-edit-button`, `todo-delete-button`, `todo-item`, `todo-edit-input`, and `todo-save-button`. The edit and delete button classes intentionally share the same rules.
 
-## Why the Original Organization Was Problematic
+### Why the Original Organization Was Problematic
 
 1. **Presentation was mixed with structure and behavior.** The backend described what the UI should contain and do, but also encoded visual details such as colors, font sizes, spacing, and layout. That couples the server/protocol to how the app looks.
 2. **Style data was scattered and duplicated.** Values were spread across the initial layout, adding a todo, editing, and saving, and each one was serialized into the protocol. Updating a single visual decision could require editing multiple spots and risk missing one.
@@ -23,7 +23,7 @@ Classes used: `todo-title`, `todo-input`, `todo-add-button`, `todo-input-row`, `
 4. **The protocol became coupled to presentation.** Every create message carried a full style object even though the styles were static. That increases payload size and makes the wire format depend on visual design details that may change independently of behavior.
 5. **There was no single source of truth for the visual design.** Styles lived in JS objects rather than a reviewable stylesheet, so design changes required editing backend logic and the SDK surface.
 
-## Why the New Approach Is Better
+### Why the New Approach Is Better
 
 1. **Separation of concerns.** The backend and SDK now describe structure, content, events, and class names; presentation lives in `index.less`. Each layer has one responsibility.
 2. **Single source of truth.** All rules for a class are in one stylesheet. Changing a color, spacing, or typography is a one-stop edit that applies consistently to every element using that class.
@@ -33,13 +33,59 @@ Classes used: `todo-title`, `todo-input`, `todo-add-button`, `todo-input-row`, `
 6. **Better readability and maintainability.** `backend/index.js` reads as structure and behavior rather than long CSS property lists. Design changes no longer require touching backend logic or the SDK.
 7. **Explicit build support.** Adding `less` to `frontend/package.json` makes the preprocessor requirement explicit, and Vite compiles the stylesheet during `yarn build`.
 
-## Code Quality Takeaways
+### Code Quality Takeaways
 
 - Keep static presentation out of the server/protocol layer when it can live in a stylesheet.
 - Prefer semantic class names over inline style objects for reusable, consistent UI.
 - Centralize shared visual rules so changes have one place to happen.
 - Declare build-tool requirements (such as `less`) in the project manifest.
 
-## Trade-off
+### Trade-off
 
 Class names are global in this small application. In a larger codebase, consider CSS Modules or another scoping strategy to avoid name collisions.
+
+## 2. Change Summary: Todo Deduplication and Clearable Input
+
+Added server-side duplicate validation for adding and editing todos, plus a clear button for inputs that contain text.
+
+Files changed:
+
+- `backend/index.js` — `handleAdd` checks the existing todo texts and sends a notification instead of adding a duplicate; `handleSave` rejects a new text that matches a different todo and leaves the todo unchanged. Deleting or editing the existing item so the text is free allows the operation to succeed.
+- `backend/sdk.js` — added `notify(content)` to send a `notification` message to the client.
+- `frontend/src/App.tsx` — handles `notification` messages with antd `messageApi.open({ type: "error", content })`; renders a `CloseCircleOutlined` clear icon when an input has a value. Clicking it clears the local value and sends a change event with an empty string so the backend input state is cleared too.
+- `frontend/src/index.less` — styles for the input wrapper and positioned clear icon.
+- `frontend/package.json` — `antd` and `@ant-design/icons` are declared and installed for the new UI.
+
+Behavior:
+
+- Adding a task that already exists shows an error message and does not add it.
+- Deleting or renaming the existing task so the text is no longer present allows adding it again.
+- Editing a task to match a different existing task fails and saves nothing; editing it to its own text or to unique text succeeds.
+- The clear icon appears only when the input has a value and clears it immediately, syncing the change event to the backend.
+
+### Why the Previous Approach Was Problematic
+
+1. **No server-side uniqueness enforcement.** The backend accepted any text, so duplicates could be created and the client had no reliable way to know the full list at the moment of addition.
+2. **No feedback for rejected actions.** The user could click Add and see no change, with no explanation of why.
+3. **Manual input clearing was tedious.** There was no quick way to clear the field; users had to select all and delete or backspace repeatedly.
+4. **Input state was only implicitly synchronized.** The frontend kept local text, but there was no explicit clear path that also updated the server-side input state used by Add.
+
+### Why the New Approach Is Better
+
+1. **Validation where the data lives.** The backend owns the todo list, so duplicate checks run against the authoritative state for both add and edit.
+2. **Consistent rules.** The same uniqueness rule applies to adds and edits; edits exclude the task itself, so saving unchanged text is allowed.
+3. **Immediate user feedback.** The backend sends a notification, and the frontend shows an antd error message, so the user understands why the action was rejected.
+4. **Better input UX.** The clear icon appears only when needed, and clicking it clears the field and sends a change event to the backend, keeping client and server state aligned.
+5. **Minimal protocol surface.** A generic `notification` message keeps the SDK/frontend reusable instead of adding a special add-only error channel.
+6. **Safe failure semantics.** A rejected edit leaves the todo text and edit state untouched, so the user can correct the value without losing the current edit session.
+
+### Code Quality Takeaways
+
+- Enforce invariants on the server/owner of the data, not only in the UI.
+- Give users clear feedback when an action is rejected.
+- Keep input state synchronized between the frontend and the backend when the backend depends on it.
+- Use a generic notification channel for one-off feedback rather than bloating the component protocol.
+
+### Trade-off
+
+The notification uses a new protocol message type, which requires both sides to understand it. For a larger app, a dedicated notification channel or a shared error contract may be cleaner than ad-hoc message types.

@@ -205,6 +205,11 @@ class SDK {
     this.ws.send(JSON.stringify(msg));
   }
 
+  notify(content) {
+    this._send({ type: "notification", content });
+    return this;
+  }
+
   button() {
     return new Button(this);
   }

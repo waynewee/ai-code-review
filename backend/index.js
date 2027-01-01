@@ -10,6 +10,8 @@ wss.on("connection", (ws) => {
   const todos = []; // { text, container, label, editBtn, deleteBtn, editInput?, saveBtn? }
   let currentInputValue = "";
 
+  const DUPLICATE_EXIST_MESSAGE = "The task has existed, please check the todo list";
+
   // --- Layout ---
   const title = sdk.text().text("Todo List").className("todo-title");
 
@@ -36,8 +38,14 @@ wss.on("connection", (ws) => {
 
   // --- Handlers ---
   function handleAdd() {
+    console.log("Add button clicked");
     const text = currentInputValue.trim();
     if (!text) return;
+
+    if (todos.some((todo) => todo.text === text)) {
+      sdk.notify(DUPLICATE_EXIST_MESSAGE);
+      return;
+    }
 
     currentInputValue = "";
     input.update().value("").flush();
@@ -90,6 +98,15 @@ wss.on("connection", (ws) => {
 
   function handleSave(todo, editInput, saveBtn, editState) {
     const newText = editState.value.trim() || todo.text;
+
+    if (
+      newText !== todo.text &&
+      todos.some((item) => item !== todo && item.text === newText)
+    ) {
+      sdk.notify(DUPLICATE_EXIST_MESSAGE);
+      return;
+    }
+
     todo.text = newText;
 
     // Recreate label and editBtn since they were destroyed on entering edit mode.
